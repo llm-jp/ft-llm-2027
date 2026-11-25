@@ -1,0 +1,12 @@
+--- harbor/environments/base.py.orig
++++ harbor/environments/base.py
+@@ -79,7 +79,8 @@
+     """
+     if member.isdev():
+         return None
+-    return tarfile.data_filter(member, dest_path)
++    # patched: "data" は絶対パスへの symlink (venv/bin/python3 等) を AbsoluteLinkError で拒否し、artifact の回収ごと失敗する
++    return tarfile.tar_filter(member, dest_path)
+ 
+ 
+ OutputStream = Literal["stdout", "stderr"]

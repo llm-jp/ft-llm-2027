@@ -1,0 +1,216 @@
+--- harbor/environments/singularity/singularity.py.orig
++++ harbor/environments/singularity/singularity.py
+@@ -29,6 +29,7 @@
+ import subprocess
+ import sys
+ import tempfile
++import uuid  # patched: サーバの合言葉
+ from pathlib import Path
+ from typing import override
+ 
+@@ -53,6 +54,10 @@
+     pass
+ 
+ 
++
++# patched: このプロセスの Singularity 環境が使っているサーバのポート (_reserve_port / stop)
++_PORTS_IN_USE: set[int] = set()
++
+ class SingularityEnvironment(BaseEnvironment):
+     """
+     Singularity-based environment for HPC clusters.
+@@ -171,6 +176,8 @@
+ 
+     def _resolve_workdir(self) -> str:
+         """Resolve container workdir from Dockerfile WORKDIR or default to /app."""
++        if self.task_env_config.workdir:  # patched: Docker 環境と同様に task.toml の [environment] workdir を優先する (Toolathlon adapter は workdir=/workspace/dumps/workspace、Dockerfile の WORKDIR は /workspace)
++            return self.task_env_config.workdir
+         if self._dockerfile_path.exists():
+             workdir = "/app"
+             try:
+@@ -183,7 +190,7 @@
+             return workdir
+         return "/app"
+ 
+-    def _reserve_port(self) -> tuple[socket.socket, int]:
++    def _reserve_port(self) -> tuple[socket.socket, int]:  # noqa: see _PORTS_IN_USE
+         """Reserve a free port by keeping the socket bound.
+ 
+         Returns a tuple of (socket, port). The caller must close the socket
+@@ -191,11 +198,18 @@
+ 
+         Uses SO_REUSEADDR so the port can be immediately reused after closing.
+         """
+-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+-        s.bind(("127.0.0.1", 0))
+-        s.listen(1)
+-        port = s.getsockname()[1]
++        # patched: 同じプロセス内の別環境が起動中・使用中のポートは返さない (並行起動で同じポートが二重に払い出され、
++        # 別コンテナのサーバに exec が届く事故があった。SWE-bench Pro V2 e2e)
++        for _ in range(50):
++            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
++            s.bind(("127.0.0.1", 0))
++            s.listen(1)
++            port = s.getsockname()[1]
++            if port not in _PORTS_IN_USE:
++                break
++            s.close()
++        _PORTS_IN_USE.add(port)
+         return s, port
+ 
+     async def _convert_docker_to_sif(
+@@ -398,10 +412,14 @@
+ 
+             reserved_socket.close()
+ 
++            # patched: 起動ごとの合言葉をコンテナの環境変数で渡し、/health の後に exec で読み返して自分のサーバか確かめる。
++            # ホストと netns を共有するので、ポートが競合すると別コンテナ (別トライアル) のサーバが /health に応えてしまう
++            server_token = uuid.uuid4().hex
+             self._server_process = await asyncio.create_subprocess_exec(
+                 *cmd,
+                 stdout=asyncio.subprocess.PIPE,
+                 stderr=asyncio.subprocess.STDOUT,
++                env={**os.environ, "SINGULARITYENV_HARBOR_SERVER_TOKEN": server_token},
+             )
+ 
+             self._stream_task = asyncio.create_task(self._stream_server_output())
+@@ -409,7 +427,7 @@
+             self._http_client = httpx.AsyncClient(timeout=30.0)
+             server_ready = False
+ 
+-            for i in range(60):
++            for i in range(600):  # patched: OCI モードの起動 (~40s) + bootstrap の pip install に 60s では足りない
+                 try:
+                     response = await self._http_client.get(
+                         f"http://localhost:{self._server_port}/health"
+@@ -429,6 +447,23 @@
+                                 f"- port {self._server_port} collision"
+                             )
+                             break
++                        try:
++                            tok = await self._http_client.post(
++                                f"http://localhost:{self._server_port}/exec",
++                                json={"command": 'printf %s "$HARBOR_SERVER_TOKEN"', "cwd": None, "env": None, "timeout_sec": 30},
++                                timeout=60,
++                            )
++                            got = (tok.json().get("stdout") or "").strip()
++                        except Exception as e:  # noqa: BLE001
++                            got = f"<error {e}>"
++                        if got != server_token or self._server_process.returncode is not None:
++                            last_error = RuntimeError(
++                                f"Port collision on {self._server_port}: /health answered by another container's server"
++                            )
++                            self.logger.warning(
++                                f"Server on port {self._server_port} is not ours (token mismatch) - retrying with a new port"
++                            )
++                            break
+                         self.logger.debug("Singularity FastAPI server is ready")
+                         if self._memory_limit_bytes is not None:
+                             self._memory_watchdog_task = asyncio.create_task(
+@@ -546,6 +581,42 @@
+         except Exception:
+             return 0
+ 
++    # patched: HARBOR_MEMORY_KILL=process で止めてよいプロセスを選ぶ。Harbor server、中継、Singularity の管理プロセスは除く
++    _OOM_PROTECTED = ("_hbexec.py", "netfwd.py", "slirp4netns", "starter", "sinit", "/staging/bootstrap.sh", "harbor-ext/bin/singularity")
++
++    def _largest_killable_process(self, root_pid: int):
++        best = None
++        to_visit, seen = [root_pid], set()
++        while to_visit:
++            cur = to_visit.pop()
++            if cur in seen:
++                continue
++            seen.add(cur)
++            try:
++                for tid_dir in Path(f"/proc/{cur}/task").iterdir():
++                    try:
++                        to_visit += [int(c) for c in (tid_dir / "children").read_text().split() if c.isdigit()]
++                    except OSError:
++                        pass
++            except OSError:
++                continue
++            if cur == root_pid:
++                continue
++            try:
++                cmd = Path(f"/proc/{cur}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
++                comm = Path(f"/proc/{cur}/comm").read_text().strip()
++            except OSError:
++                continue
++            if not cmd or comm in ("starter", "starter-suid", "sinit", "slirp4netns") or any(k in cmd for k in self._OOM_PROTECTED):
++                continue
++            try:
++                rss = int(Path(f"/proc/{cur}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
++            except (OSError, ValueError, IndexError):
++                continue
++            if best is None or rss > best[1]:
++                best = (cur, rss, cmd)
++        return best
++
+     async def _memory_watchdog(self) -> None:
+         """Monitor memory usage and kill container if it exceeds the limit.
+ 
+@@ -614,6 +685,22 @@
+                 last_mem_usage = mem_usage
+                 last_check_time = current_time
+ 
++                if mem_usage > self._memory_limit_bytes * kill_threshold and os.environ.get("HARBOR_MEMORY_KILL", "container") == "process":
++                    # patched: Docker / Modal の cgroup OOM と同じく、コンテナではなく最大のプロセスだけを止めて監視を続ける
++                    # (HARBOR_MEMORY_KILL=process)。コンテナごと止めるとエージェントが完了していても差分を回収できない (SWE-bench Pro V2 e2e)
++                    victim = self._largest_killable_process(self._server_process.pid)
++                    if victim is not None:
++                        vpid, vmem, vcmd = victim
++                        self.logger.warning(
++                            f"OOM-kill (process): {mem_mb:.0f}MB > {limit_mb * kill_threshold:.0f}MB; "
++                            f"killed pid {vpid} ({vmem / 1024 / 1024:.0f}MB) {vcmd[:120]}"
++                        )
++                        try:
++                            os.kill(vpid, 9)
++                        except OSError:
++                            pass
++                        await asyncio.sleep(fast_interval)
++                        continue
+                 if mem_usage > self._memory_limit_bytes * kill_threshold:
+                     error_msg = (
+                         f"Container exceeded memory limit "
+@@ -670,6 +757,8 @@
+         if self._http_client:
+             await self._http_client.aclose()
+             self._http_client = None
++        if self._server_port is not None:
++            _PORTS_IN_USE.discard(self._server_port)  # patched
+ 
+         if self._memory_watchdog_task and not self._memory_watchdog_task.done():
+             self._memory_watchdog_task.cancel()
+@@ -742,7 +831,7 @@
+         merged_env = self._merge_env(env)
+ 
+         try:
+-            _DEFAULT_HTTP_TIMEOUT = 600
++            _DEFAULT_HTTP_TIMEOUT = 172800  # patched: 600 だと 10 分超の agent run (timeout_sec 無し) が ReadTimeout→asyncio.TimeoutError→AgentTimeoutError に誤分類される
+             http_timeout = (
+                 (timeout_sec + 10) if timeout_sec is not None else _DEFAULT_HTTP_TIMEOUT
+             )
+@@ -815,7 +904,7 @@
+         staging_subdir = self._staging / source.name
+         if staging_subdir.exists():
+             shutil.rmtree(staging_subdir)
+-        shutil.copytree(source, staging_subdir)
++        shutil.copytree(source, staging_subdir, symlinks=True)  # patched: artifact 内の dangling symlink (venv) で verifier への転送が失敗しないように
+ 
+         await self.exec(f"mkdir -p {shlex.quote(target_dir)}")
+         result = await self.exec(
+@@ -875,9 +964,9 @@
+                 if item.is_dir():
+                     if dest.exists():
+                         shutil.rmtree(dest)
+-                    shutil.copytree(item, dest)
++                    shutil.copytree(item, dest, symlinks=True)  # patched: venv 内の dangling symlink で失敗しないように
+                 else:
+-                    shutil.copy2(item, dest)
++                    shutil.copy2(item, dest, follow_symlinks=False)  # patched
+             shutil.rmtree(staging_subdir)
+         else:
+             raise RuntimeError(f"Directory not found in staging: {staging_subdir}")

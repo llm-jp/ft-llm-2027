@@ -1,0 +1,17 @@
+--- harbor/agents/installed/mini_swe_agent.py.orig
++++ harbor/agents/installed/mini_swe_agent.py
+@@ -754,6 +754,14 @@
+ 
+     @override
+     async def install(self, environment: BaseEnvironment) -> None:
++        # patched: イメージに焼き込み済みならネットワークを使うインストールを丸ごとスキップ
++        probe = await self.exec_as_agent(
++            environment,
++            command='export PATH="$HOME/.local/bin:$PATH"; command -v mini-swe-agent >/dev/null 2>&1 && mini-swe-agent --help >/dev/null 2>&1 && echo PREBAKED',
++        )
++        if "PREBAKED" in (probe.stdout or ""):
++            self.logger.info("mini-swe-agent already installed in image; skipping install")
++            return
+         await self.ensure_system_dependencies(
+             environment,
+             ("curl", "bash", "build_tools", "git"),

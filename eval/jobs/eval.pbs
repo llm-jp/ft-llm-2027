@@ -1,0 +1,63 @@
+#!/bin/bash
+# rt_HG (H200 x 1) で、提出するモデルを vLLM で配信し、Harbor + mini-swe-agent で Terminal-Bench 2.1 を実行する。
+# eval/ ディレクトリで投入する (PBS はスクリプトをスプールにコピーするので、投入したディレクトリ = PBS_O_WORKDIR から env.sh を探す)。
+#   qsub -P <グループ名> -v MODEL=<HF のリポジトリ名 or ディレクトリ> jobs/eval.pbs
+#   1 タスクだけ試す: qsub -P <グループ名> -l walltime=1:00:00 -v MODEL=...,TASKS=fix-git jobs/eval.pbs
+# 変数 (qsub -v で渡す):
+#   MODEL (必須)  NAME (出力名、既定 eval-<ジョブ ID>)  TASKS (空白区切りのタスク名。既定は除外リスト以外の全 86 タスク)
+#   NCONC (並行数、既定 8)  EXTRA (harbor run への追加引数)  FTLLM_HOME / SIF_CACHE (env.sh を参照)
+# 出力: $OUT_ROOT/<NAME>/ (Harbor の result.json、各試行の軌跡と採点結果)、$OUT_ROOT/<NAME>/vllm.log
+#PBS -q rt_HG
+#PBS -N ftllm2027_eval
+#PBS -l select=1
+#PBS -l walltime=12:00:00
+#PBS -j oe
+set -uo pipefail
+ROOT=${FTLLM_EVAL_ROOT:-${PBS_O_WORKDIR:-$PWD}}
+[ -f "$ROOT/env.sh" ] || { echo "env.sh が見つからない ($ROOT)。eval/ ディレクトリで qsub するか、-v FTLLM_EVAL_ROOT=<eval/ のパス> を渡す"; exit 1; }
+source "$ROOT/env.sh"
+: "${MODEL:?-v MODEL=<HF のリポジトリ名 or ディレクトリ> を指定する}"
+source /etc/profile.d/modules.sh
+module load singularity-ce/4.4.1
+umask 022
+cd "$ROOT"
+
+NAME=${NAME:-eval-${PBS_JOBID%%.*}}
+OUT=$OUT_ROOT/$NAME; mkdir -p "$OUT"
+# rt_HG は 1 ノードに複数のジョブが同居し、Singularity のコンテナはホストのネットワーク名前空間を共有する。
+# 同居ジョブとポートが衝突しないよう、vLLM のポートをジョブ ID から決める
+export PORT=${PORT:-$((20000 + ${PBS_JOBID%%.*} % 20000))}
+export SERVED_NAME=model
+
+echo "== $(date)  node=$(hostname)  MODEL=$MODEL  OUT=$OUT  PORT=$PORT"
+bash "$ROOT/serve.sh" > "$OUT/vllm.log" 2>&1 &
+VLLM_PID=$!
+trap 'kill $VLLM_PID 2>/dev/null' EXIT
+t0=$(date +%s)
+until curl -sf "http://127.0.0.1:$PORT/health" >/dev/null; do
+  kill -0 $VLLM_PID 2>/dev/null || { echo "vLLM が起動しなかった"; tail -30 "$OUT/vllm.log"; exit 1; }
+  [ $(( $(date +%s) - t0 )) -gt 1800 ] && { echo "vLLM の起動待ちがタイムアウトした"; tail -30 "$OUT/vllm.log"; exit 1; }
+  sleep 10
+done
+echo "== vLLM ready ($(( $(date +%s) - t0 ))s)"
+
+TASK_ARGS=()
+if [ -n "${TASKS:-}" ]; then for t in $TASKS; do TASK_ARGS+=(-i "$t"); done
+else while read -r t _; do TASK_ARGS+=(-x "$t"); done < <(grep -v '^#' "$EXCLUDE_FILE"); fi
+
+# Harbor が呼ぶ singularity を ABCI で動く形に書き換えるラッパー
+export PATH="$ROOT/harbor/bin:$PATH"
+# litellm がモデル料金表を GitHub から取りに行かないようにする
+export LITELLM_LOCAL_MODEL_COST_MAP=True
+# 焼き込みで uv 管理の Python をイメージに入れたため、uv の既定 (managed 優先) では採点スクリプトの uv が
+# Docker と違う Python を選ぶ。Docker と同じくシステムの Python を優先させる
+export UV_PYTHON_PREFERENCE=system SINGULARITYENV_UV_PYTHON_PREFERENCE=system
+export VLLM_API_KEY=dummy   # vLLM は認証なし
+# Singularity のコンテナはホストとネットワーク名前空間を共有するので、コンテナ内の mini-swe-agent からも 127.0.0.1 で vLLM に届く
+harbor run -p "$TASKS_DIR" "${TASK_ARGS[@]}" \
+  -a mini-swe-agent --ak "version=$MSA_VERSION" \
+  -m "openai/$SERVED_NAME" --api-format openai_chat_completions --api-key-name VLLM_API_KEY \
+  --base-url "http://127.0.0.1:$PORT/v1" \
+  -e singularity --ek "singularity_image_cache_dir=$SIF_CACHE" \
+  -n "${NCONC:-8}" -o "$OUT" --job-name harbor -y ${EXTRA:-}
+echo "== done $(date)  結果: $OUT/harbor/result.json"

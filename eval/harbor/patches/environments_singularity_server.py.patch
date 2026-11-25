@@ -1,0 +1,23 @@
+--- harbor/environments/singularity/server.py.orig
++++ harbor/environments/singularity/server.py
+@@ -78,7 +78,8 @@
+             timeout=5,
+             env={
+                 **os.environ,
+-                "PATH": "/usr/bin:/usr/local/bin:" + os.environ.get("PATH", "/bin"),
++                # patched: 先頭に付けるとイメージの PATH 優先順 (python:*-slim の /usr/local/bin) が壊れる
++                "PATH": os.environ.get("PATH", "/bin") + ":/usr/bin:/usr/local/bin",
+             },
+         )
+         if result.returncode == 0:
+@@ -122,7 +123,9 @@
+     Python's subprocess timeout which may lose buffered output.
+     """
+     env = os.environ.copy()
+-    env["PATH"] = "/usr/bin:/usr/local/bin:" + env.get("PATH", "/bin")
++    # patched: 先頭に付けると bootstrap が apt で入れた /usr/bin/python3 (pip 無し) が
++    # イメージ本来の /usr/local/bin/python3 より優先されて verifier / エージェントの python3 が壊れる
++    env["PATH"] = env.get("PATH", "/bin") + ":/usr/bin:/usr/local/bin"
+     if req.env:
+         env.update(req.env)
+ 
