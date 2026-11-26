@@ -38,27 +38,27 @@ bash install/dataset.sh   # Terminal-Bench 2.1 のタスク定義を取得する
 
 課題の実行環境（SIF）は、主催者が共有するものを使うか、自分で作ります。
 
-- **共有の SIF を使う場合**: `export SIF_CACHE=<主催者が案内するディレクトリ>` を設定します。`install/sif.sh` は実行しません。
+- **共有の SIF を使う場合**: コンペのグループ（`gci51848`）のメンバーは、主催者が作成した SIF を使えます。`export SIF_CACHE=/groups/gci51848/ft-llm-2027/sif/tb21` を設定し、`install/sif.sh` は実行しません。
 - **自分で作る場合**: `bash install/sif.sh` を実行します。89 枚の Docker イメージを SIF に変換し、Harbor と mini-swe-agent の依存を焼き込みます。数時間かかるので、`nohup` などで実行してください。途中で失敗したタスクは、再実行すると続きから作り直します。変換の作業はログインノードのローカルディスク（`$TMPDIR`、既定は `/tmp/ftllm-$USER`）で行います。fakeroot の Singularity は `/groups` 上のファイルを読み書きできないことがあるためです。1 タスクあたり数 GB を使うので、並列数（引数、既定 3）はローカルディスクの空きに合わせてください。
 
 ## ABCI での実行
 
 `eval/` ディレクトリで `qsub` します。
-`FTLLM_HOME`（と、共有の SIF を使う場合は `SIF_CACHE`）は、`-v` で計算ノードに渡します。
+`FTLLM_HOME` と `SIF_CACHE` は、`-v` で計算ノードに渡します。SIF を自分で作った場合、`SIF_CACHE` は省略できます。
 `MODEL` には、Hugging Face のリポジトリ名か、モデルを置いたディレクトリを指定します。
 
 まず 1 タスクで動作を確認します。
 
 ```bash
 qsub -P <グループ名> -l walltime=1:00:00 \
-  -v FTLLM_HOME=$FTLLM_HOME,MODEL=<HF のユーザー名>/<リポジトリ名>,TASKS=fix-git,NAME=smoke \
+  -v FTLLM_HOME=$FTLLM_HOME,SIF_CACHE=$SIF_CACHE,MODEL=<HF のユーザー名>/<リポジトリ名>,TASKS=fix-git,NAME=smoke \
   jobs/eval.pbs
 ```
 
 動作を確認できたら、全タスクを実行します（H200 1 枚で数時間かかります）。
 
 ```bash
-qsub -P <グループ名> -v FTLLM_HOME=$FTLLM_HOME,MODEL=<HF のユーザー名>/<リポジトリ名>,NAME=<出力名> jobs/eval.pbs
+qsub -P <グループ名> -v FTLLM_HOME=$FTLLM_HOME,SIF_CACHE=$SIF_CACHE,MODEL=<HF のユーザー名>/<リポジトリ名>,NAME=<出力名> jobs/eval.pbs
 ```
 
 `jobs/eval.pbs` は、次の変数を受け付けます。

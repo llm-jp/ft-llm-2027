@@ -27,9 +27,11 @@ export VLLM_VENV=${VLLM_VENV:-$FTLLM_HOME/vllm-env}
 # Terminal-Bench 2.1
 export DATASET_ID=terminal-bench/terminal-bench-2-1
 export TASKS_DIR=${TASKS_DIR:-$FTLLM_HOME/datasets/tb21/terminal-bench-2-1}
-# 焼き込み済み SIF の置き場所。主催者が共有する SIF を使う場合は、そのディレクトリを指定する
+# 焼き込み済み SIF の置き場所。コンペのグループ (gci51848) のメンバーは、主催者が共有する
+# /groups/gci51848/ft-llm-2027/sif/tb21 を指定すれば install/sif.sh を実行しなくてよい
 export SIF_CACHE=${SIF_CACHE:-$FTLLM_HOME/sif/tb21}
-export HARBOR_ALPINE_SIF=${HARBOR_ALPINE_SIF:-$FTLLM_HOME/sif/base/alpine_latest.sif}
+# サンドボックスの削除に使う小さなイメージ。SIF_CACHE と同じ階層の base/ に置く (共有の SIF にも同梱している)
+export HARBOR_ALPINE_SIF=${HARBOR_ALPINE_SIF:-$(dirname "$SIF_CACHE")/base/alpine_latest.sif}
 export IMAGES_FILE=${IMAGES_FILE:-$FTLLM_EVAL_ROOT/tasks/tb21-images.txt}
 export EXCLUDE_FILE=${EXCLUDE_FILE:-$FTLLM_EVAL_ROOT/tasks/tb21-exclude.txt}
 export OUT_ROOT=${OUT_ROOT:-$FTLLM_HOME/runs}
