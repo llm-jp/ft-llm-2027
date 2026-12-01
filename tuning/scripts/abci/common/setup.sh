@@ -10,7 +10,7 @@ source "${ENV_DIR}/venv/bin/activate"
 export TMPDIR=${HOME}/tmp
 
 # Determine master address:port
-export MASTER_ADDR=$(head -n 1 $PBS_NODEFILE | hostname -f)
+export MASTER_ADDR=$(head -n 1 "$PBS_NODEFILE")
 export MASTER_PORT=$((10000 + RANDOM % 1000))
 echo "MASTER_ADDR=${MASTER_ADDR}; MASTER_PORT=${MASTER_PORT}"
 

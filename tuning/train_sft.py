@@ -138,7 +138,7 @@ def main(cfg):
             os.environ["SLURM_NTASKS"] = str(world_size)
             os.environ["SLURM_NTASKS_PER_NODE"] = "8"
             os.environ["SLURM_NNODES"] = f"{cfg.trainer.num_nodes}"
-            os.environ["SLURM_NODEID"] = os.getenv("OMPI_COMM_WORLD_NODE_RANK", "0")
+            os.environ["SLURM_NODEID"] = str(global_rank // int(cfg.trainer.devices))
         logging.info(
             f"global_rank: {global_rank}, local_rank: {local_rank}, world_size: {world_size}"
         )
