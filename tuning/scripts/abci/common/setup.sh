@@ -3,8 +3,8 @@
 ENV_DIR="${ENV_DIR:-/path/to/your/environment}" # FIXME: update this path (or export ENV_DIR before submitting)
 
 # Setup Python environment
-source ${ENV_DIR}/scripts/environment.sh
-source ${ENV_DIR}/venv/bin/activate
+source "${ENV_DIR}/scripts/environment.sh"
+source "${ENV_DIR}/venv/bin/activate"
 
 # Set TMPDIR
 export TMPDIR=${HOME}/tmp
