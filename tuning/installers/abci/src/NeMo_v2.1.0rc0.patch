@@ -1,0 +1,32 @@
+--- a/nemo/collections/nlp/parts/nlp_overrides.py
++++ b/nemo/collections/nlp/parts/nlp_overrides.py
+@@ -384,17 +384,20 @@
+         """
+         # check if using distributed checkpointing
+         if self.use_distributed_checkpointing:
+-            assert (
+-                len(checkpoint['optimizer_states']) == 1
+-            ), "Currently only support checkpointing 1 distributed optimizer per time!"
+-            # converts the optimizer states to their sharded equivalents
+-            sharded_optim_state = self.optimizer_sharded_state_dict(
+-                unsharded_optim_state=checkpoint['optimizer_states'][0]
++            # Check whether to save optim states.
++            # FT-LLM: the optimizer state is saved by default so that a job can resume; set
++            # NEMO_SAVE_OPTIMIZER=0 to write weights-only checkpoints (smaller, but not resumable).
++            include_optimizer = os.environ.get("NEMO_SAVE_OPTIMIZER", "1") == "1" and (
++                True if not storage_options else storage_options.get('include_optimizer', True)
+             )
+-
+-            # Check whether to save optim states
+-            include_optimizer = True if not storage_options else storage_options.get('include_optimizer', True)
+             if include_optimizer:
++                assert (
++                    len(checkpoint['optimizer_states']) == 1
++                ), "Currently only support checkpointing 1 distributed optimizer per time!"
++                # converts the optimizer states to their sharded equivalents
++                sharded_optim_state = self.optimizer_sharded_state_dict(
++                    unsharded_optim_state=checkpoint['optimizer_states'][0]
++                )
+                 checkpoint['optimizer_states'] = [sharded_optim_state]
+             else:
+                 checkpoint['optimizer_states'] = None
