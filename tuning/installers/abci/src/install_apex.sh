@@ -4,7 +4,7 @@ echo "Installing apex with commit ${TUNING_APEX_COMMIT}"
 source ${ENV_DIR}/venv/bin/activate
 pushd ${ENV_DIR}/src
 
-git clone git@github.com:NVIDIA/apex.git
+git clone https://github.com/NVIDIA/apex.git
 pushd apex
 
 # Checkout the specific commit
