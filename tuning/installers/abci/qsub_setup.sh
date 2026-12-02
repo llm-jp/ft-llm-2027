@@ -1,5 +1,4 @@
 #!/bin/bash
-#PBS -P gch51701
 #PBS -q rt_HG
 #PBS -N install
 #PBS -v RTYPE=rt_HG
@@ -54,6 +53,6 @@ source ${SCRIPT_DIR}/src/install_transformer_engine.sh
 source ${SCRIPT_DIR}/src/install_flash_attention.sh
 
 # Extension builds may upgrade setuptools; Lightning 2.3 still needs pkg_resources.
-uv pip install --python "${ENV_DIR}/venv/bin/python" setuptools==69.5.1
+"${ENV_DIR}/venv/bin/python" -m pip install setuptools==69.5.1
 
 echo "Done"

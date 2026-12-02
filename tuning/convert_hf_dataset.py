@@ -1,7 +1,8 @@
-"""Convert the released SFT data (Hugging Face `llm-jp/llm-jp-4.1-thinking-sft-data`) into the training format of this repo.
+"""Convert SFT data in the harmony layout (the format of the Hugging Face datasets `llm-jp/ft-llm-2027-sft-sample` and
+`llm-jp/llm-jp-4.1-thinking-sft-data`) into the training format of this repo.
 
-The release stores each conversation as a JSON string in the parquet column `messages`, in the harmony layout the model
-was trained from:
+Each conversation is a row with `ID` and `messages` (a list, or a JSON string of the list in the parquet files of
+llm-jp-4.1-thinking-sft-data), in the harmony layout the model was trained from:
 
     {"role": "system", "content": [{"model_identity": ..., "reasoning_effort": "Low"|"Medium"|"High",
                                     "knowledge_cutoff": ..., "channel_config": ...}]}
@@ -31,9 +32,15 @@ The mapping is the one used to train llm-jp-4.1-8b-thinking-interleaved-sft:
   - conversations that cannot be converted (raw `<|channel|>` tags in a text, a trailing analysis without an answer,
     a tool result without a call) are skipped, as in training.
 
-Output: `<out>/tuning/train/<subset>.jsonl` (the selected reasoning-effort splits of a subset, shuffled together), so
-set `data_dir` / `data_version` in configs/base.yaml to match `<out>` and list the subsets under `datasets:` in
-configs/sft.yaml.
+Output: `<out>/tuning/train/<name>.jsonl`, so `<out>` = `<data_dir>/<data_version>` of configs/base_template.yaml and
+`<name>` goes under `datasets:` in configs/sft.yaml.
+
+Local files (.jsonl, .jsonl.gz or .parquet), e.g. the sample data, become one dataset named by --name:
+
+    python convert_hf_dataset.py --out ./datasets/sample --name ft_llm_2027_sft_sample --source hf_data/ft-llm-2027-sft-sample/data/train.jsonl
+
+llm-jp-4.1-thinking-sft-data (a local copy or the HF repo id) is read per subset: `<name>` = subset, the selected
+reasoning-effort splits of a subset are shuffled together.
 
     python convert_hf_dataset.py --out ./datasets/my_data --subsets llmjp_extraction_wiki_ja_v0.2 llmjp_extraction_wiki_ja_v0.3
     python convert_hf_dataset.py --out ./datasets/small --subsets flan --splits reasoning_medium --max-examples 2000
@@ -42,6 +49,7 @@ configs/sft.yaml.
 
 import argparse
 import glob
+import gzip
 import json
 import os
 import random
@@ -141,8 +149,8 @@ def convert_messages(raw: list[dict]) -> tuple[list[dict], str | None]:
     return messages, None
 
 
-def convert_row(example_id: str, messages_json: str) -> tuple[dict | None, str | None]:
-    raw = json.loads(messages_json)
+def convert_row(example_id: str, messages: str | list) -> tuple[dict | None, str | None]:
+    raw = json.loads(messages) if isinstance(messages, str) else messages
     if not raw or raw[0]["role"] != "system":
         return None, "no system message"
     system = raw[0]["content"][0]
@@ -176,6 +184,22 @@ def parquet_files(source: str, subset: str, splits: list[str], revision: str | N
     return files
 
 
+def read_rows(files: list[str]):
+    """(ID, messages) of every row of .jsonl / .jsonl.gz / .parquet files."""
+    for f in files:
+        if f.endswith(".parquet"):
+            import pyarrow.parquet as pq
+
+            for batch in pq.ParquetFile(f).iter_batches(columns=["ID", "messages"], batch_size=4096):
+                yield from zip(batch.column("ID").to_pylist(), batch.column("messages").to_pylist())
+        else:
+            with (gzip.open(f, "rt", encoding="utf-8") if f.endswith(".gz") else open(f, encoding="utf-8")) as fi:
+                for line in fi:
+                    if line.strip():
+                        row = json.loads(line)
+                        yield row["ID"], row["messages"]
+
+
 def list_release(source: str, revision: str | None) -> None:
     if os.path.isdir(source):
         names = [os.path.relpath(f, source) for f in glob.glob(os.path.join(source, "*", "*.parquet"))]
@@ -194,34 +218,39 @@ def list_release(source: str, revision: str | None) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--source", default=REPO, help=f"HF dataset id (default {REPO}) or a local copy of it")
+    ap.add_argument("--source", nargs="+", default=[REPO],
+                    help=f"local .jsonl/.jsonl.gz/.parquet file(s) (one dataset, see --name), or the HF dataset id "
+                         f"(default {REPO}) / a local copy of it (per subset, see --subsets)")
+    ap.add_argument("--name", help="dataset name (output file name) for local files; default: the first file's stem")
     ap.add_argument("--revision", default=None, help="HF revision (commit) to pin, recommended for reproducibility")
     ap.add_argument("--out", help="data directory = <data_dir>/<data_version>; writes <out>/tuning/train/<subset>.jsonl")
-    ap.add_argument("--subsets", nargs="+", help="subset (config) names, see --list")
+    ap.add_argument("--subsets", nargs="+", help="subset (config) names of llm-jp-4.1-thinking-sft-data, see --list")
     ap.add_argument("--splits", nargs="+", default=list(SPLITS), choices=SPLITS, help="reasoning-effort splits to use (default: all)")
     ap.add_argument("--max-examples", type=int, default=-1, help="random sample of at most N converted examples per subset (-1: all)")
     ap.add_argument("--seed", type=int, default=0, help="seed for shuffling / sampling")
     ap.add_argument("--list", action="store_true", help="list the subsets and splits of the release and exit")
     a = ap.parse_args()
+    files_mode = all(os.path.isfile(s) for s in a.source)
     if a.list:
-        return list_release(a.source, a.revision)
-    if not (a.out and a.subsets):
-        ap.error("--out and --subsets are required (or --list)")
-
-    import pyarrow.parquet as pq
+        return list_release(a.source[0], a.revision)
+    if not a.out or not (files_mode or a.subsets):
+        ap.error("--out and either local --source files or --subsets are required (or --list)")
+    if files_mode:
+        name = a.name or os.path.basename(a.source[0]).split(".")[0]
+        jobs = [(name, a.source)]
+    else:
+        jobs = [(sub, parquet_files(a.source[0], sub, a.splits, a.revision)) for sub in a.subsets]
 
     out_dir = os.path.join(a.out, "tuning", "train")
     os.makedirs(out_dir, exist_ok=True)
-    for subset in a.subsets:
+    for subset, files in jobs:
         rows, skipped = [], Counter()
-        for f in parquet_files(a.source, subset, a.splits, a.revision):
-            for batch in pq.ParquetFile(f).iter_batches(columns=["ID", "messages"], batch_size=4096):
-                for ex_id, msgs in zip(batch.column("ID").to_pylist(), batch.column("messages").to_pylist()):
-                    row, reason = convert_row(ex_id, msgs)
-                    if row is None:
-                        skipped[reason] += 1
-                    else:
-                        rows.append(row)
+        for ex_id, msgs in read_rows(files):
+            row, reason = convert_row(ex_id, msgs)
+            if row is None:
+                skipped[reason] += 1
+            else:
+                rows.append(row)
         rng = random.Random(a.seed)
         rng.shuffle(rows)  # mixes the effort splits; the first rows become the dev split when split_dev is true
         if a.max_examples >= 0:

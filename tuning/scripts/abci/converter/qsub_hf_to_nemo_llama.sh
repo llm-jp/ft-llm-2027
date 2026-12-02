@@ -1,9 +1,8 @@
 #!/bin/bash
-#PBS -P gch51701
 #PBS -q rt_HG
 #PBS -N convert
-#PBS -l select=1:ncpus=96:ngpus=1
-#PBS -l walltime=5:00:00
+#PBS -l select=1
+#PBS -l walltime=2:00:00
 #PBS -o /dev/null
 #PBS -e /dev/null
 #PBS -m n
@@ -35,7 +34,7 @@ python scripts/ckpt/convert_llama_hf_to_nemo.py \
   --output-path ${OUTPUT_NEMO_PATH} \
   --hparams-file ${HPARAMS_FILE} \
   --cpu-only \
-  --n-jobs 96
+  --n-jobs ${NCPUS:-16}
 
 echo "Extracting the Nemo checkpoint to ${OUTPUT_NEMO_PATH}"
 mkdir -p "${OUTPUT_NEMO_PATH}"

@@ -62,7 +62,7 @@ def get_args():
         type=str,
         default=os.path.join(
             os.path.dirname(__file__),
-            "../../megatron_configs/llm-jp/13bv2.yaml",
+            "../../megatron_configs/llmjp4/8b.yaml",
         ),
         required=False,
         help="Path config for restoring. It's created during training and may need to be modified during restore if restore environment is different than training.",

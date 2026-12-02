@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import glob
 import json
 import os
 import shutil
@@ -271,7 +272,10 @@ def copy_tokenizer_files(src: str, dst: str) -> None:
     """Serve the tuned model with exactly the base model's tokenizer and chat template: copy the files
     byte for byte (re-serialising a tokenizer can change it), then make tokenizer_config.json's embedded
     template identical to chat_template.jinja so every loader sees the same template."""
-    for name in TOKENIZER_FILES:
+    # plus the custom tokenizer code (llmjp4_tokenizer.py, llmjp4_harmony.py) that tokenizer_config.json's auto_map
+    # points to; without it the model cannot be loaded with trust_remote_code=True (e.g. vllm serve --trust-remote-code)
+    code_files = tuple(os.path.basename(p) for p in glob.glob(os.path.join(src, "*.py")))
+    for name in TOKENIZER_FILES + code_files:
         if os.path.exists(os.path.join(src, name)):
             shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
     jinja = os.path.join(dst, "chat_template.jinja")

@@ -1,7 +1,7 @@
 explicit_log_dir: null
 exp_dir: ${exp_dir}
 name: ${name}
-create_wandb_logger: True
+create_wandb_logger: False  # True to log to wandb (run `wandb login` first; project/entity in base_template.yaml)
 wandb_logger_kwargs:
     name: ${name}
     project: ${project}
@@ -17,6 +17,7 @@ checkpoint_callback_params:
     save_last: True
     mode: min
     save_nemo_on_train_end: False
-    filename: "{step}"
+    # step / consumed_samples / epoch in the name: nemo_aligner restores the trainer state (data position) from it on resume
+    filename: "{step}-{consumed_samples}-{epoch}"
     model_parallel_size: ${multiply:${model.tensor_model_parallel_size}, ${model.pipeline_model_parallel_size}}
     save_best_model: False   # need to keep this false otherwise it will create multiple last.ckpt files because restore reset the previous best model
