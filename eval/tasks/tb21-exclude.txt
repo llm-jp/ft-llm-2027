@@ -1,0 +1,6 @@
+# ABCI の Singularity 環境で実行できない Terminal-Bench 2.1 のタスク (<task> <理由>)。jobs/eval.pbs が -x で除外する。
+# Singularity のコンテナはホストとネットワーク名前空間を共有し、fakeroot では特権ポート (22/25/80/443) を bind できない。
+# 参照解答 (oracle) でも reward 0 になる。Docker で動作確認する場合は除外しなくてよい
+configure-git-webserver ssh(22)+git over ssh to localhost
+git-multibranch ssh(22) git@localhost
+mailman postfix smtp(25)

@@ -1,0 +1,82 @@
+#!/bin/bash
+# Harbor の singularity 環境が組む
+#   singularity exec --no-mount ... --pwd W --writable-tmpfs --fakeroot --containall --pid -B ... IMAGE.sif CMD...
+# を ABCI で動く形に書き換えるラッパー。jobs/eval.pbs がこのディレクトリを PATH の先頭に入れる。
+#
+# ABCI での問題:
+#  - 非 root の --fakeroot では SIF の squashfuse マウントが /etc/fuse.conf (user_allow_other 無し) で拒否され、
+#    rootfs が読み取り専用になる
+#  - --writable-tmpfs は 64 MiB 上限の tmpfs で、pip / apt がすぐ満杯になる
+# 対処: SIF をノードローカルの $TMPDIR (PBS では /var/tmp/pbs.<jobid>) にサンドボックス展開し (2 GB で約 3 秒)、
+#  --writable で直接書き込む。--no-mount bind-paths で /etc/resolv.conf 等が bind されないので、ホストのものをコピーする。
+#  bind 先ディレクトリは事前に作る (--writable では自動作成されない)。コンテナ終了後はサンドボックスを削除する
+#  (subuid 所有のファイルは fakeroot で削除する)。
+set -u
+umask 022   # ホストの umask をコンテナに持ち込まない (verifier がエージェントの作ったファイルを読めるように)
+real=""
+for p in /usr/bin/singularity /apps/singularity-ce/4.4.1/go1.25.7/bin/singularity; do
+  [ -x "$p" ] && { real=$p; break; }
+done
+[ -n "$real" ] || { echo "singularity wrapper: real singularity not found" >&2; exit 127; }
+ALPINE=${HARBOR_ALPINE_SIF:?HARBOR_ALPINE_SIF (env.sh) が未設定}
+
+[ "${1:-}" = "exec" ] || exec "$real" "$@"
+shift
+
+base=${HARBOR_SANDBOX_BASE:-${TMPDIR:-/tmp}}/harbor-sandboxes
+mkdir -p "$base"
+
+# 引数を走査: イメージ (最初の *.sif 実ファイル) を見つけ、--writable-tmpfs を --writable に、bind 先と --pwd を記録する
+args=(); image=""; binds=(); pwd_dir=""; prev=""
+for a in "$@"; do
+  if [ -z "$image" ] && [[ "$a" == *.sif ]] && [ -f "$a" ]; then
+    image=$a; args+=("__IMAGE__"); prev=""; continue
+  fi
+  case "$prev" in
+    -B|--bind) binds+=("$a") ;;
+    --pwd|--cwd) pwd_dir=$a ;;
+  esac
+  case "$a" in
+    --writable-tmpfs) args+=(--writable) ;;
+    *) args+=("$a") ;;
+  esac
+  prev=$a
+done
+[ -n "$image" ] || exec "$real" exec "$@"   # イメージが SIF でなければそのまま
+
+sb=$(mktemp -d "$base/sb.XXXXXXXX") || exit 1
+rmdir "$sb"
+if ! "$real" build --sandbox "$sb" "$image" >/dev/null 2>"$sb.build.err"; then
+  echo "singularity wrapper: sandbox build failed for $image" >&2; cat "$sb.build.err" >&2; exit 1
+fi
+rm -f "$sb.build.err"
+for f in /etc/resolv.conf /etc/hosts; do
+  [ -r "$f" ] && cp -f "$f" "$sb$f" 2>/dev/null
+done
+for b in "${binds[@]}"; do
+  dst=${b#*:}; dst=${dst%%:*}; [ -n "$dst" ] && mkdir -p "$sb/$dst"
+done
+[ -n "$pwd_dir" ] && mkdir -p "$sb/$pwd_dir"
+# --containall の /dev には full が無い (Docker には有る)
+extra=(); [ -c /dev/full ] && extra+=(-B /dev/full)
+
+for i in "${!args[@]}"; do
+  if [ "${args[$i]}" = "__IMAGE__" ]; then
+    args=("${args[@]:0:$i}" "${extra[@]}" "$sb" "${args[@]:$((i+1))}"); break
+  fi
+done
+
+"$real" exec "${args[@]}" &
+child=$!
+# 終了後にサンドボックスを消す監視プロセス (ラッパーが SIGKILL されても動く)
+(
+  trap '' HUP INT TERM
+  while kill -0 "$child" 2>/dev/null; do sleep 5; done
+  rm -rf "$sb" 2>/dev/null
+  if [ -d "$sb" ] && [ -f "$ALPINE" ]; then
+    "$real" exec --fakeroot --containall -B "$base:/mnt" "$ALPINE" rm -rf "/mnt/$(basename "$sb")" >/dev/null 2>&1
+  fi
+) &
+disown
+trap 'kill -TERM $child 2>/dev/null' TERM INT HUP
+wait "$child"
