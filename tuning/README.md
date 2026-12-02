@@ -203,7 +203,7 @@ toolloop:  user  推論 1       call 1  result 1  推論 2       call 2  result 
 ```
 
 ツールを呼ばない会話では、どちらも同じ描画になります。
-推論は、クライアントが assistant のメッセージの `reasoning_content`（または `reasoning`、`thinking`）として送り返したものが使われます。
+推論は、クライアントが assistant のメッセージの `reasoning_content`（または `reasoning`、`thinking`）として送り返したものが使われます。評価の mini-swe-agent は、vLLM が返した `reasoning_content` をそのまま送り返します（プロンプトのトークン数で確認済み）。
 
 明示的に指定することもできます（既定と同じ値なら結果は変わりません）。
 
