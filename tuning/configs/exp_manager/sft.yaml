@@ -13,7 +13,7 @@ checkpoint_callback_params:
     monitor: val_loss
     always_save_nemo: False
     save_weights_only: False  # keep the optimizer state so that an interrupted job can resume (needs the NeMo patch in installers/)
-    save_top_k: 1
+    save_top_k: 0  # keep only the "-last" checkpoint (each copy is ~113 GB for 8B incl. optimizer state)
     save_last: True
     mode: min
     save_nemo_on_train_end: False

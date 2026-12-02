@@ -3,6 +3,8 @@
 #PBS -N train
 #PBS -l select=8:ncpus=192
 #PBS -l walltime=24:00:00
+#PBS -o /dev/null
+#PBS -e /dev/null
 #PBS -m n
 
 # Setup logs

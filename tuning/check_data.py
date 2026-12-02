@@ -38,6 +38,7 @@ def main() -> None:
     ap.add_argument("--data", required=True, type=Path, help="a .jsonl file in the training format")
     ap.add_argument("--chat-template-kwargs", default='{"reasoning_history": "toolloop"}',
                     help="JSON, same as chat_template_kwargs in configs/sft.yaml")
+    ap.add_argument("--show-chars", type=int, default=4000, help="characters of the first example to print (0: all)")
     ap.add_argument("--max-seq-length", type=int, default=8192)
     ap.add_argument("--build-cache", action="store_true")
     ap.add_argument("--workers", type=int, default=32)
@@ -52,7 +53,11 @@ def main() -> None:
     print("=" * 100)
     print("first example (trained tokens in [[ ]]):" if sequences else f"first example skipped: {reason}")
     for seq in sequences:
-        print(show(tokenizer, seq))
+        text = show(tokenizer, seq)
+        if len(text) > args.show_chars > 0:  # long agent trajectories: head and tail only
+            half = args.show_chars // 2
+            text = f"{text[:half]}\n... ({len(text) - args.show_chars} characters omitted, --show-chars 0 for all) ...\n{text[-half:]}"
+        print(text)
         print("-" * 100)
 
     cache = cache_path_for(args.data, tokenizer, kwargs)

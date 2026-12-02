@@ -239,6 +239,8 @@ def replace_hf_weights_and_tokenizer(
         orig_hf_model.resize_token_embeddings(tokenizer_length)
 
     orig_hf_model.load_state_dict(nemo_weights)
+    # config.json would otherwise record the (local, absolute) path of the base model as _name_or_path
+    orig_hf_model.config._name_or_path = os.path.basename(os.path.normpath(output_hf_path))
     orig_hf_model.save_pretrained(output_hf_path)
     logging.info(f"Full HF model saved to {output_hf_path}")
 

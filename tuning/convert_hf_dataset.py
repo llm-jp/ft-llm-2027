@@ -121,7 +121,7 @@ def convert_messages(raw: list[dict]) -> tuple[list[dict], str | None]:
                 call_names, results_started, result_idx = [], False, 0
             elif channel == "commentary":
                 name = m.get("recipient", "").removeprefix("functions.")
-                call = {"function": {"name": name, "arguments": text, "content_type": m.get("content_type", "json")}}
+                call = {"function": {"name": name, "arguments": text, "content_type": m.get("content_type", "<|constrain|> json")}}
                 last = messages[-1] if messages else None
                 if last and last.get("role") == "assistant" and "tool_calls" in last and not results_started:
                     last["tool_calls"].append(call)  # another call of the same parallel turn
