@@ -10,7 +10,7 @@ export FTLLM_HOME=${FTLLM_HOME:-$FTLLM_EVAL_ROOT/work}
 
 # 評価で固定するバージョン。最終評価の設定が公開されたら、それに合わせて更新する
 export UV_VERSION=${UV_VERSION:-0.12.9}
-export HARBOR_VERSION=${HARBOR_VERSION:-0.25.0}
+export HARBOR_VERSION=${HARBOR_VERSION:-0.27.0}
 export VLLM_VERSION=${VLLM_VERSION:-0.31.0}           # llm-jp-vllm 0.1.1 は vLLM 0.32.0 以降では読み込めない
 export LLM_JP_VLLM_VERSION=${LLM_JP_VLLM_VERSION:-0.1.1}
 export MSA_VERSION=${MSA_VERSION:-2.4.6}              # mini-swe-agent
