@@ -168,7 +168,7 @@ SFT_NAME=<実行名> bash scripts/abci/train/run_sft.sh <パラメータ名> <�
 ### 再開
 
 同じ `SFT_NAME` で投入し直すと、最後に保存したチェックポイントから再開します（optimizer の状態とデータの位置も戻ります。ログに "Resuming from checkpoint" と出ます）。
-チェックポイントは `result/<SFT_NAME>/checkpoints/step=<N>-consumed_samples=<M>-epoch=<E>[-last]` です。1 個 113 GB あるので、ディスクの空きに注意してください。
+チェックポイントは `result/<SFT_NAME>/checkpoints/step=<N>-consumed_samples=<M>-epoch=<E>-last` です。最新の 1 個だけを残し（新しく保存すると古いものは消えます）、1 個 113 GB です。保存の途中は新旧の 2 個（226 GB）になるので、ディスクの空きに注意してください。
 
 ## 6. 学習済みモデルの変換（NeMo → HF）
 
