@@ -1,0 +1,214 @@
+# SFT（教師ありファインチューニング）
+
+LLM-jp-4.1 8B を NeMo（NeMo-Aligner）で SFT し、Hugging Face 形式で出力するコードです。ABCI 3.0（H200 x 8 の `rt_HF` ノード）で実行します。
+最短の手順はリポジトリ直下の [README](../README.md#クイックスタート) にあります。ここでは各手順の詳細を説明します。
+
+コマンドはすべて `tuning/` で実行します（インストールだけは `tuning/installers/abci/`）。
+`$GROUP`（ABCI のグループ名）、`$WORK`（作業ディレクトリ）、`$ENV_DIR`（学習環境）はクイックスタートと同じ意味です。
+
+## 全体の流れ
+
+```
+HF モデル ──(変換)──> NeMo モデル ──(SFT)──> result/<SFT_NAME>/checkpoints ──(変換)──> HF モデル ──> 評価 (eval/) / 提出
+HF データセット ──(convert_hf_dataset.py)──> datasets/<data_version>/tuning/train/<name>.jsonl ──┘
+```
+
+測定した所要時間（8B、1 ノード）:
+
+| 手順 | 時間 | 備考 |
+|---|---|---|
+| インストール | 1.5 時間 | 12 GB |
+| HF → NeMo | 5 分 | メモリを 110 GB ほど使う（`rt_HG` の 160 GB で足りる） |
+| SFT | 1 ステップ 6 秒（8K トークン x 32 系列のとき、約 4.3 万トークン/秒/ノード） | 起動に 2〜3 分。チェックポイントは 1 個 113 GB（optimizer の状態を含む） |
+| NeMo → HF | 6.5 分 | 16 GB |
+
+## ABCI でのジョブの投入
+
+- `run_*.sh` は `qsub` のラッパーです。決められた引数の後ろに書いたオプションは、そのまま `qsub` に渡されます。グループ（`-P $GROUP`）は毎回指定してください。実行時間を短くしたいときは `-l walltime=2:00:00` のように指定します（SFT の既定は 24 時間で、ポイントは walltime の分だけ先に確保されます）。
+- `ENV_DIR` を `export` しておくと、ラッパーがジョブに渡します。
+- ジョブの出力は投入したディレクトリの `logs/<種類>-<ジョブ ID>.{out,err}` に書かれます（`qsub` 自体の出力ファイルは作りません）。
+- `qsub -v` でスクリプト内の `#PBS -v` は上書きされます。ラッパーを使わずに `qsub` するときは、必要な変数をすべて `-v` に書いてください。
+
+## 1. 学習環境
+
+```bash
+cd installers/abci
+bash run_setup.sh $ENV_DIR -P $GROUP      # rt_HG で 1.5 時間。logs/install-<ジョブ ID>.out の最後が "Done" なら完了
+```
+
+Python、PyTorch、NeMo（パッチ済み）、Apex、TransformerEngine、FlashAttention などを `$ENV_DIR` に入れます。
+途中で失敗したときは、`rm -rf $ENV_DIR` してから投入し直してください（同じディレクトリへの再実行はできません）。
+
+ログインノードでも、この環境の Python で CPU だけを使う処理（データの変換、`check_data.py`、`huggingface-cli`）を実行できます。
+
+```bash
+source $ENV_DIR/scripts/environment.sh && source $ENV_DIR/venv/bin/activate
+```
+
+NeMo と TransformerEngine はログインノードでは読み込めません（GPU のドライバが無いため）。学習と変換はジョブで実行します。
+
+> `transformers` は環境に入る 4.47.0 を使ってください。transformers 5.x では `apply_chat_template(tokenize=True)` の戻り値が変わり、`check_data.py` や学習が "prompt render is not a prefix of the full render" ですべての例を捨てます。
+
+## 2. 設定
+
+設定は Hydra で、`configs/sft.yaml`（データの組み合わせとハイパーパラメータ）が `configs/base_template.yaml`（パス）、`configs/model/llmjp4-8b.yaml`、`configs/trainer/sft.yaml`、`configs/exp_manager/sft.yaml` を読み込みます。
+既定値のままでクイックスタートが動きます。変えることが多いのは次の項目です。
+
+| 項目 | 既定 | 内容 |
+|---|---|---|
+| `data_dir` / `data_version` | `tuning/datasets` / `sample` | データは `${data_dir}/${data_version}/tuning/train/<name>.jsonl` から読む |
+| `datasets:`（`sft.yaml`） | サンプルデータのみ | 学習に使うデータセットの一覧（後述） |
+| `chat_template_kwargs`（`sft.yaml`） | `reasoning_history: toolloop` | 学習データの描画に使うチャットテンプレートの引数（後述） |
+| `TMPDIR`（`base_template.yaml`） | `$HOME/tmp` | **短いパスにすること**。ここにソケットが作られ、100 文字を超えるパスではチェックポイントの保存が `OSError: AF_UNIX path too long` で失敗する |
+| `HF_HOME` | `$HF_HOME` か `~/.cache/huggingface` | Hugging Face のキャッシュ |
+| wandb | 無効 | 使うときは `wandb login` してから、`exp_manager.create_wandb_logger=True`（と必要なら `entity=<チーム名>`）を指定 |
+
+設定は、`scripts/abci/train/params/sft/<名前>.sh` の `MODEL_PARAMS` に Hydra の上書きとして書くのが簡単です（後述）。
+
+## 3. データ
+
+### 学習データの形式
+
+学習データは 1 行 1 会話の JSONL です。OpenAI の chat 形式に、推論（`thinking`）とチャットテンプレートの引数（`chat_template_kwargs`）を加えたものです。
+
+```json
+{"messages": [
+   {"role": "developer", "content": "You are a helpful assistant that can interact with a computer."},
+   {"role": "user", "content": "..."},
+   {"role": "assistant", "thinking": "推論", "tool_calls": [{"function": {"name": "bash", "arguments": "{\"command\": \"ls\"}", "content_type": "<|constrain|> json"}}]},
+   {"role": "tool", "name": "bash", "content": "..."},
+   {"role": "assistant", "thinking": "推論", "content": "最終的な回答"}],
+ "tools": [{"type": "function", "function": {"name": "bash", "description": "Execute a bash command", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}],
+ "chat_template_kwargs": {"model_identity": "You are LLM-jp-4, a large language model trained by LLM-jp.", "reasoning_effort": "Medium", "knowledge_cutoff": "2025-12", "conversation_start_date": "2028-03-14"},
+ "id": "..."}
+```
+
+- `content` または `tool_calls` を持つ assistant のメッセージがすべて学習対象です。文脈としてだけ使うメッセージには `"loss": false` を付けます。
+- 1 つの assistant メッセージに複数の `tool_calls` を書くと、並列のツール呼び出しになります。`tool` のメッセージは呼び出しと同じ順に並べ、`name` に関数名を書きます。
+- `chat_template_kwargs` はチャットテンプレートの system ブロック（推論の量、日付など）になります。省略すると `reasoning_effort` は `medium`、日付は学習した日になります。
+
+### Hugging Face のデータセットからの変換
+
+[`llm-jp/ft-llm-2027-sft-sample`](https://huggingface.co/datasets/llm-jp/ft-llm-2027-sft-sample)（サンプル）と [`llm-jp/llm-jp-4.1-thinking-sft-data`](https://huggingface.co/datasets/llm-jp/llm-jp-4.1-thinking-sft-data)（LLM-jp-4.1 の SFT データ）は、モデルの学習に使った harmony 形式（`channel` で推論、ツール呼び出し、回答を区別する形式）で配布しています。
+`convert_hf_dataset.py` で学習データの形式に変換してください。変換は llm-jp-4.1-8b-thinking-interleaved-sft の学習と同じで、変換したデータのトークン列は学習時のものと一致します。
+
+```bash
+# サンプル（ローカルのファイル。.jsonl / .jsonl.gz / .parquet）-> datasets/sample/tuning/train/ft_llm_2027_sft_sample.jsonl
+huggingface-cli download llm-jp/ft-llm-2027-sft-sample --repo-type dataset --local-dir $WORK/hf_data/ft-llm-2027-sft-sample
+python convert_hf_dataset.py --source $WORK/hf_data/ft-llm-2027-sft-sample/data/train.jsonl --name ft_llm_2027_sft_sample --out datasets/sample
+
+# LLM-jp-4.1 の SFT データ: サブセットとその一覧
+python convert_hf_dataset.py --list
+python convert_hf_dataset.py --out datasets/sample --subsets llmjp_extraction_wiki_ja_v0.2 --splits reasoning_medium --max-examples 2000
+```
+
+- 4.1 のデータはサブセットごとに 1 ファイル（`<サブセット名>.jsonl`）になります。`--splits` で推論の量（`reasoning_low` / `reasoning_medium` / `reasoning_high`、既定はすべて）、`--max-examples` で件数を選べます。必要なファイルだけをダウンロードします（`--revision` でデータセットの版を固定できます）。
+- 同じ `--out` に書けば、サンプルと 4.1 のデータを組み合わせて学習できます。
+- 変換できない会話（回答の無い推論で終わるものなど）は、学習時と同じく飛ばし、件数を表示します。
+
+### データの確認
+
+```bash
+python check_data.py --tokenizer $WORK/models/llm-jp-4.1-8b-thinking-interleaved-sft \
+  --data datasets/sample/tuning/train/ft_llm_2027_sft_sample.jsonl --max-seq-length 32768 --build-cache
+```
+
+最初の例の描画（学習するトークンを `[[ ]]` で囲む）、飛ばした例の数と理由、トークン数の分布、`--max-seq-length` で捨てられる系列の数を表示します。
+`--build-cache` を付けると、学習と同じトークン化のキャッシュを作ります（付けなければ、学習の最初にジョブの中で作ります）。
+特殊トークンの後に空白が表示されますが、表示だけの問題です。
+
+### 組み合わせの指定
+
+`configs/sft.yaml` の `datasets:` に、使うデータセットを `<name>`（ファイル名から `.jsonl` を除いたもの）で並べます。
+
+```yaml
+datasets:
+  ft_llm_2027_sft_sample:
+    max_train_samples: -1   # 使う系列の数。-1 ですべて、0 で使わない
+    split_dev: true         # 一部を検証用に分ける (max_dev_samples と max_dev_ratio の小さい方)
+    upsampling_factor: 1    # 学習用の部分を何回繰り返すか
+  llmjp_extraction_wiki_ja_v0.2:
+    max_train_samples: -1
+    split_dev: true
+    upsampling_factor: 1
+```
+
+## 4. ベースモデルの変換（HF → NeMo）
+
+```bash
+huggingface-cli download llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft --local-dir $WORK/models/llm-jp-4.1-8b-thinking-interleaved-sft
+bash scripts/abci/converter/run_hf_to_nemo_llama.sh $WORK/models/llm-jp-4.1-8b-thinking-interleaved-sft $WORK/nemo/llm-jp-4.1-8b-thinking-interleaved-sft -P $GROUP
+```
+
+出力は `$WORK/nemo/llm-jp-4.1-8b-thinking-interleaved-sft/{model_config.yaml,model_weights/}` です。3 番目の引数で設定ファイルを指定できます（既定は `megatron_configs/llmjp4/8b.yaml`）。
+学習は、トークナイザとチャットテンプレートを変換元の HF のディレクトリ（`model_config.yaml` の `tokenizer.type`）から読みます。このディレクトリは消さないでください。
+
+## 5. SFT
+
+```bash
+SFT_NAME=<実行名> bash scripts/abci/train/run_sft.sh <パラメータ名> <ノード数> <NeMo モデル> <シード> -P $GROUP [-l walltime=...]
+```
+
+- `<パラメータ名>` は `scripts/abci/train/params/sft/<パラメータ名>.sh` です。`MODEL_PARAMS` に Hydra の上書きを並べます。`llmjp4_8b_sample.sh`（サンプル用、1 ノードで数十ステップ）と `llmjp4_8b.sh`（一般的な設定）を用意しています。
+- 結果は `result/<SFT_NAME>/` に出力されます（`SFT_NAME` を省略すると `sft-<乱数>`）。ログは `logs/train-<ジョブ ID>.err` で、進捗バーに loss、grad_norm、lr が表示されます。
+
+### 主な設定
+
+| 項目 | 内容 |
+|---|---|
+| `model.tensor_model_parallel_size` x `model.pipeline_model_parallel_size` | モデル並列（既定 4 x 2）。GPU 数（8 x ノード数）を割り切ること。データ並列の数 = GPU 数 / (TP x PP) |
+| `model.max_seq_length` | パッキングの窓の長さ（最大 65536）。複数の会話を 1 つの窓に詰めて学習し、窓より長い会話は捨てる（ログに数が出る）。エージェントの軌跡は長いので `check_data.py` で確認すること |
+| `gbs` / `mbs` | グローバルバッチ（窓の数）とマイクロバッチ。`gbs` は `mbs` x データ並列の倍数 |
+| `trainer.sft.max_epochs` / `trainer.sft.max_steps` | ステップ数は `min(max_steps, 窓の数 / gbs x max_epochs)`（`max_steps=-1` でエポック数だけで決まる） |
+| `trainer.sft.val_check_interval` | このステップ数ごとに検証とチェックポイントの保存（最後のステップでも保存） |
+| `lr` / `min_lr` / `model.optim.sched.warmup_steps` / `model.optim.sched.constant_steps` | コサイン減衰。`constant_steps` は**最後に** `min_lr` で学習するステップ数で、`warmup_steps + constant_steps` が全ステップ数より大きいと、warmup の直後から `min_lr` になる。短い学習では 0 にすること |
+
+検証用の窓の数がグローバルバッチに満たないときは、検証のバッチを小さくして続けます（ログに警告が出ます）。
+
+### 再開
+
+同じ `SFT_NAME` で投入し直すと、最後に保存したチェックポイントから再開します（optimizer の状態とデータの位置も戻ります。ログに "Resuming from checkpoint" と出ます）。
+チェックポイントは `result/<SFT_NAME>/checkpoints/step=<N>-consumed_samples=<M>-epoch=<E>[-last]` です。1 個 113 GB あるので、ディスクの空きに注意してください。
+
+## 6. 学習済みモデルの変換（NeMo → HF）
+
+```bash
+bash scripts/abci/converter/run_nemo_to_hf_llama.sh result/<SFT_NAME> $WORK/hf/<SFT_NAME> -P $GROUP
+```
+
+最後に保存したチェックポイント（`step=*-last`）を変換します。トークナイザ、チャットテンプレート（`chat_template.jinja`）、トークナイザのコード（`llmjp4_*.py`）はベースモデルからそのままコピーし、`config.json` と `generation_config.json` はベースモデルの値を引き継ぎます。評価ではデコーディングの設定に `generation_config.json` が使われるので、変えるときはこのファイルを編集します。
+`eos_token_id` は `[2, 13]`（`<|return|>` と `<|call|>`）である必要があり、違うときは警告が出ます。
+
+## 7. 動作確認と評価
+
+評価（Terminal-Bench 2.1）は [`../eval/README.md`](../eval/README.md) の手順で行います。`MODEL` に変換したディレクトリを指定できます。
+
+推論のときも、学習と同じチャットテンプレートの引数を使ってください。llm-jp-4.1-8b-thinking-interleaved-sft から学習したモデルは `reasoning_history="toolloop"` です（チャットテンプレートの既定は `"none"`）。
+
+```bash
+vllm serve $WORK/hf/<SFT_NAME> --trust-remote-code \
+  --reasoning-parser llmjp4 --reasoning-parser-plugin llm_jp_vllm.llmjp4 \
+  --enable-auto-tool-choice --tool-call-parser llmjp4 --tool-parser-plugin llm_jp_vllm.llmjp4 \
+  --default-chat-template-kwargs '{"reasoning_history": "toolloop"}'
+```
+
+## ほかのベースモデルを使うとき
+
+| ベースモデル | `chat_template_kwargs.reasoning_history` |
+|---|---|
+| llm-jp-4.1-8b-thinking-interleaved-sft（推奨、既定） | `toolloop` |
+| llm-jp-4.1-8b-thinking、llm-jp-4.1-8b-thinking-sft（drop-all） | `none` |
+
+`configs/sft.yaml` の `chat_template_kwargs` を変えるか、パラメータのファイルに `chat_template_kwargs.reasoning_history=none` を加えてください。推論でも同じ値を使います。
+変換に使う設定ファイル（`megatron_configs/llmjp4/8b.yaml`）は、どの 8B モデルにも使えます。
+
+## うまくいかないとき
+
+| 症状 | 原因と対処 |
+|---|---|
+| `OSError: AF_UNIX path too long`（チェックポイントの保存時） | `TMPDIR` が長い。`base_template.yaml` の `TMPDIR` を短いパスにする |
+| 全例が "prompt render is not a prefix of the full render" で捨てられる | transformers 5.x を使っている。環境の Python（transformers 4.47.0）を使う |
+| `ValueError: the dev split packs into N windows ...` | 検証用のデータが 1 バッチにも満たない。`split_dev: true` のデータセットを増やすか、`max_dev_samples` / `max_dev_ratio` を上げる |
+| ジョブが Exit 271 で終わる | SIGTERM（`qdel`、walltime 超過など）。同じ `SFT_NAME` で投入し直せば再開する |
+| インストールの再実行が `git clone` で失敗する | `rm -rf $ENV_DIR` してから投入し直す |
+| `... sequences dropped: raise model.max_seq_length` | 窓より長い会話を捨てている。`model.max_seq_length` を上げる |
