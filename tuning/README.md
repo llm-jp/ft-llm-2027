@@ -183,23 +183,31 @@ bash scripts/abci/converter/run_nemo_to_hf_llama.sh result/<SFT_NAME> $WORK/hf/<
 
 評価（Terminal-Bench 2.1）は [`../eval/README.md`](../eval/README.md) の手順で行います。`MODEL` に変換したディレクトリを指定できます。
 
-推論のときも、学習と同じチャットテンプレートの引数を使ってください。llm-jp-4.1-8b-thinking-interleaved-sft から学習したモデルは `reasoning_history="toolloop"` です（チャットテンプレートの既定は `"none"`）。
+推論も、学習と同じチャットテンプレートの引数で行う必要があります。
+評価ではチャットテンプレートの引数を指定せずにモデルを配信するので、**提出するモデルの `chat_template.jinja` の既定値**が使われます。
+
+- llm-jp-4.1-8b-thinking-interleaved-sft のチャットテンプレートは `reasoning_history="toolloop"` が既定です。変換したモデルはこのテンプレートをそのまま引き継ぐので、学習（`sft.yaml` の既定）と推論の設定が一致します。
+- 2026-12-02 より前にダウンロードしたベースモデルは既定が `"none"` です。`huggingface-cli download llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft chat_template.jinja README.md --local-dir <ベースモデルのディレクトリ>` で更新してから変換してください（変換済みのモデルは、そのディレクトリの `chat_template.jinja` を差し替えます）。
+- 学習で `reasoning_history` を変えたときは、提出するモデルの `chat_template.jinja` の既定値（`{%- set reasoning_history = "toolloop" %}` の行）も同じ値にしてください。
+
+手元で配信して動作を確認するときは、評価と同じ次のコマンドを使います（vLLM と llm-jp-vllm の入れ方は `eval/README.md` を参照）。
 
 ```bash
 vllm serve $WORK/hf/<SFT_NAME> --trust-remote-code \
   --reasoning-parser llmjp4 --reasoning-parser-plugin llm_jp_vllm.llmjp4 \
-  --enable-auto-tool-choice --tool-call-parser llmjp4 --tool-parser-plugin llm_jp_vllm.llmjp4 \
-  --default-chat-template-kwargs '{"reasoning_history": "toolloop"}'
+  --enable-auto-tool-choice --tool-call-parser llmjp4 --tool-parser-plugin llm_jp_vllm.llmjp4
 ```
 
 ## ほかのベースモデルを使うとき
 
-| ベースモデル | `chat_template_kwargs.reasoning_history` |
-|---|---|
-| llm-jp-4.1-8b-thinking-interleaved-sft（推奨、既定） | `toolloop` |
-| llm-jp-4.1-8b-thinking、llm-jp-4.1-8b-thinking-sft（drop-all） | `none` |
+| ベースモデル | `chat_template_kwargs.reasoning_history` | チャットテンプレートの既定 |
+|---|---|---|
+| llm-jp-4.1-8b-thinking-interleaved-sft（推奨、既定） | `toolloop` | `toolloop` |
+| llm-jp-4.1-8b-thinking、llm-jp-4.1-8b-thinking-sft（drop-all） | `none` | drop-all のみ（`reasoning_history` を受け付けず、指定しても無視される） |
 
-`configs/sft.yaml` の `chat_template_kwargs` を変えるか、パラメータのファイルに `chat_template_kwargs.reasoning_history=none` を加えてください。推論でも同じ値を使います。
+drop-all のモデルでは `configs/sft.yaml` の `chat_template_kwargs` を `reasoning_history: none` にしておくと、設定が明確になります（テンプレートがこの引数を無視するので、学習結果は変わりません）。
+interleaved で学習したいときは、llm-jp-4.1-8b-thinking-interleaved-sft のチャットテンプレートを使います（`tokenizer_path` で指定）。
+どのモデルも、学習の設定とチャットテンプレートの既定が一致していれば、推論で引数を指定する必要はありません。
 変換に使う設定ファイル（`megatron_configs/llmjp4/8b.yaml`）は、どの 8B モデルにも使えます。
 
 ## うまくいかないとき
