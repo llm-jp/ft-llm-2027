@@ -17,10 +17,10 @@ HF データセット ──(convert_hf_dataset.py)──> datasets/<data_versio
 
 | 手順 | 時間 | 備考 |
 |---|---|---|
-| インストール | 1.5 時間 | 12 GB |
+| インストール | 40 分（`rt_HF`）〜 1.5 時間（`rt_HG`） | 12 GB |
 | HF → NeMo | 5 分 | メモリを 110 GB ほど使う（`rt_HG` の 160 GB で足りる） |
-| SFT | 1 ステップ 6 秒（8K トークン x 32 系列のとき、約 4.3 万トークン/秒/ノード） | 起動に 2〜3 分。チェックポイントは 1 個 113 GB（optimizer の状態を含む） |
-| NeMo → HF | 6.5 分 | 16 GB |
+| SFT | 1 ステップ 6 秒（8K トークン x 32 窓）、4.5 秒（32K トークン x 4 窓）。約 3〜4 万トークン/秒/ノード | 最初のステップまで 1.5〜3 分。チェックポイントは 1 個 113 GB（optimizer の状態を含む） |
+| NeMo → HF | 5〜6.5 分 | 16 GB |
 
 ## ABCI でのジョブの投入
 
@@ -149,8 +149,8 @@ bash scripts/abci/converter/run_hf_to_nemo_llama.sh $WORK/models/llm-jp-4.1-8b-t
 SFT_NAME=<実行名> bash scripts/abci/train/run_sft.sh <パラメータ名> <ノード数> <NeMo モデル> <シード> -P $GROUP [-l walltime=...]
 ```
 
-- `<パラメータ名>` は `scripts/abci/train/params/sft/<パラメータ名>.sh` です。`MODEL_PARAMS` に Hydra の上書きを並べます。`llmjp4_8b_sample.sh`（サンプル用、1 ノードで数十ステップ）と `llmjp4_8b.sh`（一般的な設定）を用意しています。
-- 結果は `result/<SFT_NAME>/` に出力されます（`SFT_NAME` を省略すると `sft-<乱数>`）。ログは `logs/train-<ジョブ ID>.err` で、進捗バーに loss、grad_norm、lr が表示されます。
+- `<パラメータ名>` は `scripts/abci/train/params/sft/<パラメータ名>.sh` です。`MODEL_PARAMS` に Hydra の上書きを並べます。`llmjp4_8b_sample.sh`（サンプル用、1 ノードで 18 ステップ。32K トークンを超える 2 件は捨てられ、その警告が出ますが想定どおりです）と `llmjp4_8b.sh`（一般的な設定）を用意しています。
+- 結果は `result/<SFT_NAME>/` に出力されます（`SFT_NAME` を省略すると `sft-<乱数>`）。ログは `logs/train-<ジョブ ID>.out`（設定、データの件数と窓の数、捨てた系列の数、再開したチェックポイント）と `.err`（進捗バーの loss、grad_norm、lr。全 GPU のプロセスが出力し、エポックごとに表示がやり直されます）です。
 
 ### 主な設定
 
@@ -176,7 +176,7 @@ SFT_NAME=<実行名> bash scripts/abci/train/run_sft.sh <パラメータ名> <�
 bash scripts/abci/converter/run_nemo_to_hf_llama.sh result/<SFT_NAME> $WORK/hf/<SFT_NAME> -P $GROUP
 ```
 
-最後に保存したチェックポイント（`step=*-last`）を変換します。トークナイザ、チャットテンプレート（`chat_template.jinja`）、トークナイザのコード（`llmjp4_*.py`）はベースモデルからそのままコピーし、`config.json` と `generation_config.json` はベースモデルの値を引き継ぎます。評価ではデコーディングの設定に `generation_config.json` が使われるので、変えるときはこのファイルを編集します。
+最後に保存したチェックポイント（`step=*-last`）を変換します。トークナイザ（`tokenizer.json` など）、チャットテンプレート（`chat_template.jinja`）、トークナイザのコード（`llmjp4_*.py`）はベースモデルからコピーします（チャットテンプレートは `chat_template.jinja` だけに置きます）。`config.json` と `generation_config.json` はベースモデルの値を引き継ぎます。評価ではデコーディングの設定に `generation_config.json` が使われるので、変えるときはこのファイルを編集します。
 `eos_token_id` は `[2, 13]`（`<|return|>` と `<|call|>`）である必要があり、違うときは警告が出ます。
 
 ## 7. 動作確認と評価
@@ -245,4 +245,5 @@ interleaved で学習したいときは、llm-jp-4.1-8b-thinking-interleaved-sft
 | `ValueError: the dev split packs into N windows ...` | 検証用のデータが 1 バッチにも満たない。`split_dev: true` のデータセットを増やすか、`max_dev_samples` / `max_dev_ratio` を上げる |
 | ジョブが Exit 271 で終わる | SIGTERM（`qdel`、walltime 超過など）。同じ `SFT_NAME` で投入し直せば再開する |
 | インストールの再実行が `git clone` で失敗する | `rm -rf $ENV_DIR` してから投入し直す |
+| `ModuleNotFoundError: No module named 'transformers_modules.llm-jp-4'`（ローカルのディレクトリを `trust_remote_code=True` で読み込んだとき） | ディレクトリ名に `.` が含まれる（transformers 4.47）。`.` を含まない名前のディレクトリにする（学習と変換は `trust_remote_code` を使わないので影響なし） |
 | `... sequences dropped: raise model.max_seq_length` | 窓より長い会話を捨てている。`model.max_seq_length` を上げる |

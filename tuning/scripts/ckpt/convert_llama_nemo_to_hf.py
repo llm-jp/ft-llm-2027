@@ -272,8 +272,8 @@ TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_ma
 
 def copy_tokenizer_files(src: str, dst: str) -> None:
     """Serve the tuned model with exactly the base model's tokenizer and chat template: copy the files
-    byte for byte (re-serialising a tokenizer can change it), then make tokenizer_config.json's embedded
-    template identical to chat_template.jinja so every loader sees the same template."""
+    byte for byte (re-serialising a tokenizer can change it). chat_template.jinja is the only copy of the
+    template (it takes precedence over a template embedded in tokenizer_config.json, which is removed)."""
     # plus the custom tokenizer code (llmjp4_tokenizer.py, llmjp4_harmony.py) that tokenizer_config.json's auto_map
     # points to; without it the model cannot be loaded with trust_remote_code=True (e.g. vllm serve --trust-remote-code)
     code_files = tuple(os.path.basename(p) for p in glob.glob(os.path.join(src, "*.py")))
@@ -285,10 +285,9 @@ def copy_tokenizer_files(src: str, dst: str) -> None:
         config_path = os.path.join(dst, "tokenizer_config.json")
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
-        with open(jinja, encoding="utf-8") as f:
-            config["chat_template"] = f.read()
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
+        if config.pop("chat_template", None) is not None:
+            with open(config_path, "w", encoding="utf-8") as f:
+                json.dump(config, f, ensure_ascii=False, indent=2)
     logging.info(f"Tokenizer files and chat template copied from {src}")
 
 
