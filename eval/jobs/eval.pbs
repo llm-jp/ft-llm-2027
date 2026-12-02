@@ -5,7 +5,8 @@
 #   1 タスクだけ試す: qsub -P <グループ名> -l walltime=1:00:00 -v MODEL=...,TASKS=fix-git jobs/eval.pbs
 # 変数 (qsub -v で渡す):
 #   MODEL (必須)  NAME (出力名、既定 eval-<ジョブ ID>)  TASKS (空白区切りのタスク名。既定は除外リスト以外の全 86 タスク)
-#   NCONC (並行数、既定 8)  EXTRA (harbor run への追加引数)  FTLLM_HOME / SIF_CACHE (env.sh を参照)
+#   NCONC (並行数、既定 8)  AGENT_TIMEOUT_SEC (1 試行あたりのエージェントの制限時間、既定 7200 秒)
+#   EXTRA (harbor run への追加引数)  FTLLM_HOME / SIF_CACHE (env.sh を参照)
 # 出力: $OUT_ROOT/<NAME>/ (Harbor の result.json、各試行の軌跡と採点結果)、$OUT_ROOT/<NAME>/vllm.log
 #PBS -q rt_HG
 #PBS -N ftllm2027_eval
@@ -49,14 +50,26 @@ else while read -r t _; do TASK_ARGS+=(-x "$t"); done < <(grep -v '^#' "$EXCLUDE
 export PATH="$ROOT/harbor/bin:$PATH"
 # litellm がモデル料金表を GitHub から取りに行かないようにする
 export LITELLM_LOCAL_MODEL_COST_MAP=True
+# メモリの上限を超えたとき、Docker の cgroup OOM と同じく最大のプロセスだけを止める (harbor/patches の singularity.py)。
+# 既定ではコンテナごと止まり、採点中に超えると結果を回収できずに例外になる (TB 2.1 path-tracing)
+export HARBOR_MEMORY_KILL=process
 # 焼き込みで uv 管理の Python をイメージに入れたため、uv の既定 (managed 優先) では採点スクリプトの uv が
 # Docker と違う Python を選ぶ。Docker と同じくシステムの Python を優先させる
 export UV_PYTHON_PREFERENCE=system SINGULARITYENV_UV_PYTHON_PREFERENCE=system
 export VLLM_API_KEY=dummy   # vLLM は認証なし
 # Singularity のコンテナはホストとネットワーク名前空間を共有するので、コンテナ内の mini-swe-agent からも 127.0.0.1 で vLLM に届く
+# エージェントの制限時間は、課題ごとの値 (task.toml) ではなく 1 試行あたり AGENT_TIMEOUT_SEC (既定 2 時間) に揃える。
+# harbor run の引数では秒数を直接指定できないので、ジョブ設定で渡す。-a / -m を付けるとこの設定が置き換えられるため、
+# エージェントとモデルもジョブ設定で指定する
+cat > "$OUT/agent.yaml" <<YAML
+agents:
+  - name: mini-swe-agent
+    model_name: openai/$SERVED_NAME
+    override_timeout_sec: ${AGENT_TIMEOUT_SEC:-7200}
+YAML
 harbor run -p "$TASKS_DIR" "${TASK_ARGS[@]}" \
-  -a mini-swe-agent --ak "version=$MSA_VERSION" \
-  -m "openai/$SERVED_NAME" --api-format openai_chat_completions --api-key-name VLLM_API_KEY \
+  -c "$OUT/agent.yaml" --ak "version=$MSA_VERSION" \
+  --api-format openai_chat_completions --api-key-name VLLM_API_KEY \
   --base-url "http://127.0.0.1:$PORT/v1" \
   -e singularity --ek "singularity_image_cache_dir=$SIF_CACHE" \
   -n "${NCONC:-8}" -o "$OUT" --job-name harbor -y ${EXTRA:-}

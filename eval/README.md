@@ -10,7 +10,7 @@ Docker が使える環境では、このディレクトリのスクリプトは�
 
 | 要素 | バージョン | 役割 |
 |---|---|---|
-| [Harbor](https://github.com/harbor-framework/harbor) | 0.25.0 | 課題の実行環境の起動、エージェントの実行、採点 |
+| [Harbor](https://github.com/harbor-framework/harbor) | 0.27.0 | 課題の実行環境の起動、エージェントの実行、採点 |
 | [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) | 2.4.6 | エージェントのハーネス。モデルの `tool_calls` を通じて bash コマンドを実行する |
 | [vLLM](https://github.com/vllm-project/vllm) | 0.31.0 | モデルを OpenAI 互換 API として配信する |
 | [llm-jp-vllm](https://github.com/llm-jp/llm-jp-vllm) | 0.1.1 | LLM-jp-4 系のツール呼び出し（Harmony 形式）を `tool_calls` に変換するパーサー |
@@ -69,7 +69,14 @@ qsub -P <グループ名> -v FTLLM_HOME=$FTLLM_HOME,SIF_CACHE=$SIF_CACHE,MODEL=<
 | `NAME` | `eval-<ジョブ ID>` | 出力ディレクトリ名 |
 | `TASKS` | 除外リスト以外の全タスク | 実行するタスク名（空白区切り） |
 | `NCONC` | 8 | 並行して実行する試行の数 |
+| `AGENT_TIMEOUT_SEC` | 7200 | 1 試行あたりのエージェントの制限時間（秒） |
 | `EXTRA` | なし | `harbor run` への追加の引数 |
+
+エージェントの制限時間は、最終評価と同じく 1 試行あたり 2 時間です。
+Terminal-Bench 2.1 の課題ごとの制限時間（`task.toml` の `[agent] timeout_sec`）は使いません。
+
+既定では各課題を 1 回ずつ試行します。
+最終評価では各課題を 3 回ずつ試行するので、同じ条件で実行するには `EXTRA=--n-attempts=3` を渡します（実行時間は約 3 倍になります）。
 
 ## 結果の確認
 
@@ -96,4 +103,5 @@ Docker で実行した場合と同じ結果になるように、次の対処を�
 - **3 タスクの除外**: Singularity のコンテナはホストとネットワーク名前空間を共有し、特権ポート（22 / 25 / 80 / 443）を使えません。そのため、`configure-git-webserver`、`git-multibranch`、`mailman` の 3 タスクは ABCI では実行できず、除外しています（`tasks/tb21-exclude.txt`）。ABCI で実行できないタスクは、最終評価でも使用しません。
 - **Singularity のラッパー**（`harbor/bin/singularity`）: ABCI の fakeroot では SIF のファイルシステムが読み取り専用になるため、SIF をノードローカルの領域に展開して書き込み可能にします。
 - **Harbor へのパッチ**（`harbor/patches/`）: 長時間のコマンド実行が 10 分で打ち切られる問題、ポートの二重割り当て、CA 証明書の無いイメージでの起動の失敗などに対処します。各パッチの理由は、パッチ内のコメントに書いています。
+- **メモリの上限を超えたときの扱い**: Harbor の Singularity 環境は、課題のメモリの上限を超えるとコンテナごと止めます。Docker と同じく最大のプロセスだけを止めるように、`jobs/eval.pbs` で `HARBOR_MEMORY_KILL=process` を設定しています（パッチで追加した設定です）。
 - **依存の焼き込み**（`install/sif.sh`）: 計算ノードでのダウンロードを減らすため、Harbor のサーバーと mini-swe-agent を SIF に事前に入れます。
