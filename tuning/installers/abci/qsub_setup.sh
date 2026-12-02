@@ -39,6 +39,10 @@ cp -r ${SCRIPT_DIR}/scripts ${ENV_DIR}
 source ${ENV_DIR}/scripts/environment.sh
 set > ${ENV_DIR}/installer_envvar.log
 
+# Keep Python and extension builds within the CPU allocation.
+export MAX_JOBS=${NCPUS:-8}
+export CMAKE_BUILD_PARALLEL_LEVEL=${MAX_JOBS}
+
 # Install Libraries
 source ${SCRIPT_DIR}/src/install_python.sh
 source ${SCRIPT_DIR}/src/install_venv.sh
@@ -48,5 +52,8 @@ source ${SCRIPT_DIR}/src/install_nemo.sh
 source ${SCRIPT_DIR}/src/install_apex.sh
 source ${SCRIPT_DIR}/src/install_transformer_engine.sh
 source ${SCRIPT_DIR}/src/install_flash_attention.sh
+
+# Extension builds may upgrade setuptools; Lightning 2.3 still needs pkg_resources.
+uv pip install --python "${ENV_DIR}/venv/bin/python" setuptools==69.5.1
 
 echo "Done"

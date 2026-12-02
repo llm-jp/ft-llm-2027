@@ -43,6 +43,7 @@ mpirun \
   -bind-to none \
   -map-by slot \
   -x PATH \
+  -x LD_LIBRARY_PATH \
   python train_sft.py \
     trainer.num_nodes=${NUM_NODES} \
     use_mpi=True \

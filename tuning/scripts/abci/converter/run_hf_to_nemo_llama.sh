@@ -13,7 +13,7 @@ output_nemo_path=$1; shift
 hparams_file=$1; shift
 
 qsub \
-  -v INPUT_HF_PATH=${input_hf_path},OUTPUT_NEMO_PATH=${output_nemo_path},HPARAMS_FILE=${hparams_file},RTYPE=rt_HF \
+  -v "INPUT_HF_PATH=${input_hf_path},OUTPUT_NEMO_PATH=${output_nemo_path},HPARAMS_FILE=${hparams_file},RTYPE=rt_HF${ENV_DIR:+,ENV_DIR=${ENV_DIR}}" \
   -o /dev/null -e /dev/null \
   -m n \
   scripts/abci/converter/qsub_hf_to_nemo_llama.sh

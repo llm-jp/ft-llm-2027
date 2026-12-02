@@ -14,7 +14,7 @@ model_path=$1; shift
 seed=$1; shift
 
 qsub -l select=${num_nodes} \
-  -v RTYPE=rt_HF,PARAM_NAME=${param_name},MODEL_PATH="${model_path}",SEED=${seed}${SFT_NAME:+,SFT_NAME=${SFT_NAME}} \
+  -v "RTYPE=rt_HF,PARAM_NAME=${param_name},MODEL_PATH=${model_path},SEED=${seed}${ENV_DIR:+,ENV_DIR=${ENV_DIR}}${SFT_NAME:+,SFT_NAME=${SFT_NAME}}" \
   -o /dev/null -e /dev/null \
   -m n \
   scripts/abci/train/qsub_sft.sh

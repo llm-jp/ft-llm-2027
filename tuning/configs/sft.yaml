@@ -1,5 +1,5 @@
 defaults:
-  - base
+  - base_template
   - exp_manager: sft
   - model: llmjp4-8b
   - trainer: sft
