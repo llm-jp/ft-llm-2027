@@ -183,10 +183,36 @@ bash scripts/abci/converter/run_nemo_to_hf_llama.sh result/<SFT_NAME> $WORK/hf/<
 
 評価（Terminal-Bench 2.1）は [`../eval/README.md`](../eval/README.md) の手順で行います。`MODEL` に変換したディレクトリを指定できます。
 
-推論も、学習と同じチャットテンプレートの引数で行う必要があります。
-評価ではチャットテンプレートの引数を指定せずにモデルを配信するので、**提出するモデルの `chat_template.jinja` の既定値**が使われます。
+### チャットテンプレートの `reasoning_history`
 
-- llm-jp-4.1-8b-thinking-interleaved-sft のチャットテンプレートは `reasoning_history="toolloop"` が既定です。変換したモデルはこのテンプレートをそのまま引き継ぐので、学習（`sft.yaml` の既定）と推論の設定が一致します。
+> **何も指定する必要はありません。** llm-jp-4.1-8b-thinking-interleaved-sft のチャットテンプレートは `reasoning_history="toolloop"` が既定で、学習（`sft.yaml` の既定）も同じ設定です。変換したモデルはこのテンプレートを引き継ぐので、評価（引数を指定せずに配信する）でもそのまま `toolloop` になります。
+
+`reasoning_history` は、モデルが以前に書いた推論（analysis）のうち、どれをプロンプトに残すかを決めるチャットテンプレートの引数です。
+
+| 値 | 残す推論 | 使うモデル |
+|---|---|---|
+| `"toolloop"`（interleaved） | 実行中のツール呼び出しのループ内の推論。最終的な回答を書くとそのターンの推論は消える | llm-jp-4.1-8b-thinking-interleaved-sft（このテンプレートの既定） |
+| `"none"`（drop-all） | 残さない。ツールを呼ぶたびに、それまでの推論を消す | llm-jp-4.1-8b-thinking、llm-jp-4.1-8b-thinking-sft と同じ扱い |
+| `"keepall"` | 以前のターンの推論もすべて残す | どのモデルもこの設定では学習していない |
+
+ツールを 2 回呼んだ後、3 回目の推論を書くときのプロンプト:
+
+```text
+none:      user  -----------  call 1  result 1  -----------  call 2  result 2  → 推論 3
+toolloop:  user  推論 1       call 1  result 1  推論 2       call 2  result 2  → 推論 3
+```
+
+ツールを呼ばない会話では、どちらも同じ描画になります。
+推論は、クライアントが assistant のメッセージの `reasoning_content`（または `reasoning`、`thinking`）として送り返したものが使われます。
+
+明示的に指定することもできます（既定と同じ値なら結果は変わりません）。
+
+- 学習: `configs/sft.yaml` の `chat_template_kwargs.reasoning_history`
+- transformers: `tokenizer.apply_chat_template(..., reasoning_history="toolloop")`
+- vLLM: サーバー全体は `vllm serve ... --default-chat-template-kwargs '{"reasoning_history": "toolloop"}'`、リクエストごとは `"chat_template_kwargs": {"reasoning_history": "toolloop"}`
+
+ただし評価ではこれらの指定は使われず、**提出するモデルの `chat_template.jinja` の既定値**だけが効きます。
+
 - 2026-12-02 より前にダウンロードしたベースモデルは既定が `"none"` です。`huggingface-cli download llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft chat_template.jinja README.md --local-dir <ベースモデルのディレクトリ>` で更新してから変換してください（変換済みのモデルは、そのディレクトリの `chat_template.jinja` を差し替えます）。
 - 学習で `reasoning_history` を変えたときは、提出するモデルの `chat_template.jinja` の既定値（`{%- set reasoning_history = "toolloop" %}` の行）も同じ値にしてください。
 
