@@ -1,9 +1,8 @@
 #!/bin/bash
-#PBS -P gch51701
 #PBS -q rt_HG
 #PBS -N convert
-#PBS -l select=1:ncpus=96:ngpus=1
-#PBS -l walltime=5:00:00
+#PBS -l select=1
+#PBS -l walltime=2:00:00
 #PBS -o /dev/null
 #PBS -e /dev/null
 #PBS -m n
@@ -41,8 +40,17 @@ if [ ! -f "${INPUT_NEMO_PATH}/model_config.yaml" ]; then
   exit 1
 fi
 
-if [ ! -d "${INPUT_NEMO_PATH}/model_weights" ]; then
-  ln -s $(ls -d ${INPUT_NEMO_PATH}/step=*-last) ${INPUT_NEMO_PATH}/model_weights
+# Convert the newest finished "-last" checkpoint (model_weights is a symlink to it; re-pointed on every run)
+if [ ! -e "${INPUT_NEMO_PATH}/model_weights" ] || [ -L "${INPUT_NEMO_PATH}/model_weights" ]; then
+  LATEST=""; LATEST_STEP=-1
+  for d in "${INPUT_NEMO_PATH}"/step=*-last; do
+    [ -d "$d" ] && [ ! -e "$d-unfinished" ] || continue
+    step=$(basename "$d" | sed -E 's/^step=([0-9]+).*/\1/')
+    if [ "$step" -gt "$LATEST_STEP" ]; then LATEST=$d; LATEST_STEP=$step; fi
+  done
+  [ -n "$LATEST" ] || { echo "no finished step=*-last checkpoint in ${INPUT_NEMO_PATH}"; exit 1; }
+  echo "Converting ${LATEST}"
+  ln -sfn "$LATEST" "${INPUT_NEMO_PATH}/model_weights"
 fi
 
 
@@ -51,4 +59,4 @@ python scripts/ckpt/convert_llama_nemo_to_hf.py \
   --output-hf-path ${OUTPUT_HF_PATH} \
   --precision bf16 \
   --cpu-only \
-  --n-jobs 96
+  --n-jobs ${NCPUS:-16}

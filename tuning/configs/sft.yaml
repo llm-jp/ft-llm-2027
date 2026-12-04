@@ -1,5 +1,5 @@
 defaults:
-  - base
+  - base_template
   - exp_manager: sft
   - model: llmjp4-8b
   - trainer: sft
@@ -19,8 +19,9 @@ data:
 # checkpoint was converted from (tokenizer.type in its model_config.yaml), i.e. the model being tuned.
 tokenizer_path: null
 # extra arguments for tokenizer.apply_chat_template (per-example "chat_template_kwargs" in the data override these).
-# llm-jp-4.1-8b (competition model): reasoning_history=toolloop keeps the reasoning of earlier tool calls
-# of the current turn in context, which is how the model was trained and how it should be served.
+# llm-jp-4.1-8b-thinking-interleaved-sft (the recommended base model): reasoning_history=toolloop keeps the reasoning
+# of earlier tool calls of the current turn in context, which is how the model was trained and how it should be served.
+# For the drop-all models (llm-jp-4.1-8b-thinking, llm-jp-4.1-8b-thinking-sft) set reasoning_history: none.
 chat_template_kwargs:
   reasoning_history: toolloop
 # processes used by rank 0 to tokenize a dataset that has no cache yet
@@ -30,15 +31,17 @@ tokenize_workers: 32
   # max_train_samples: max number of token sequences used for training. -1 means all. 0 means not to use.
   # split_dev: whether to split the dataset into training and validation datasets. If false, the dataset is used for training only.
   # upsampling_factor: upsampling factor for the dataset. 1 means no upsampling. Applies to the training split only.
+  # <name> = ${data_dir}/${data_version}/tuning/train/<name>.jsonl (made by convert_hf_dataset.py; see README.md)
 datasets:
-  llmjp_extraction_wiki_ja_v0.2:
+  ft_llm_2027_sft_sample:  # llm-jp/ft-llm-2027-sft-sample
     max_train_samples: -1 # -1 means all
     split_dev: true
     upsampling_factor: 1
-  llmjp_extraction_wiki_ja_v0.3:
-    max_train_samples: -1 # -1 means all
-    split_dev: true
-    upsampling_factor: 1
+  # subsets of llm-jp/llm-jp-4.1-thinking-sft-data converted with --subsets, e.g.
+  # llmjp_extraction_wiki_ja_v0.2:
+  #   max_train_samples: -1
+  #   split_dev: true
+  #   upsampling_factor: 1
 # number of dev samples are the minimum value of {max_dev_samples, max_dev_ratio * number of dev samples} in the dataset.
 max_dev_samples: 100
 max_dev_ratio: 0.1

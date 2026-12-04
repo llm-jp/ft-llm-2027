@@ -11,6 +11,7 @@ pushd NeMo
 git checkout ${TUNING_NEMO_COMMIT}
 # Apply the patch
 git apply ${SCRIPT_DIR}/src/NeMo_v2.1.0rc0.patch
+git apply ${SCRIPT_DIR}/src/NeMo_grad_norm.patch
 
 python -m pip install -e .
 popd

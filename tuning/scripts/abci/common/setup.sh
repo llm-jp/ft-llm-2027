@@ -3,14 +3,14 @@
 ENV_DIR="${ENV_DIR:-/path/to/your/environment}" # FIXME: update this path (or export ENV_DIR before submitting)
 
 # Setup Python environment
-source ${ENV_DIR}/scripts/environment.sh
-source ${ENV_DIR}/venv/bin/activate
+source "${ENV_DIR}/scripts/environment.sh"
+source "${ENV_DIR}/venv/bin/activate"
 
 # Set TMPDIR
 export TMPDIR=${HOME}/tmp
 
 # Determine master address:port
-export MASTER_ADDR=$(head -n 1 $PBS_NODEFILE | hostname -f)
+export MASTER_ADDR=$(head -n 1 "$PBS_NODEFILE")
 export MASTER_PORT=$((10000 + RANDOM % 1000))
 echo "MASTER_ADDR=${MASTER_ADDR}; MASTER_PORT=${MASTER_PORT}"
 

@@ -1,4 +1,4 @@
-# Detail information about this model is available at https://github.com/llm-jp/model-cards/blob/main/models/mdx-1.7b-exp1.md
+# llm-jp-4 8B (llm-jp-4.1-8b-*) architecture, used to convert the HF checkpoint to NeMo
 name: megatron_llama
 restore_from_path: null # used when starting from a .nemo file
 

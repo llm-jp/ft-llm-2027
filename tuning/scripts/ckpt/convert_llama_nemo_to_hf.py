@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import glob
 import json
 import os
 import shutil
@@ -238,6 +239,8 @@ def replace_hf_weights_and_tokenizer(
         orig_hf_model.resize_token_embeddings(tokenizer_length)
 
     orig_hf_model.load_state_dict(nemo_weights)
+    # config.json would otherwise record the (local, absolute) path of the base model as _name_or_path
+    orig_hf_model.config._name_or_path = os.path.basename(os.path.normpath(output_hf_path))
     orig_hf_model.save_pretrained(output_hf_path)
     logging.info(f"Full HF model saved to {output_hf_path}")
 
@@ -269,9 +272,12 @@ TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_ma
 
 def copy_tokenizer_files(src: str, dst: str) -> None:
     """Serve the tuned model with exactly the base model's tokenizer and chat template: copy the files
-    byte for byte (re-serialising a tokenizer can change it), then make tokenizer_config.json's embedded
-    template identical to chat_template.jinja so every loader sees the same template."""
-    for name in TOKENIZER_FILES:
+    byte for byte (re-serialising a tokenizer can change it). chat_template.jinja is the only copy of the
+    template (it takes precedence over a template embedded in tokenizer_config.json, which is removed)."""
+    # plus the custom tokenizer code (llmjp4_tokenizer.py, llmjp4_harmony.py) that tokenizer_config.json's auto_map
+    # points to; without it the model cannot be loaded with trust_remote_code=True (e.g. vllm serve --trust-remote-code)
+    code_files = tuple(os.path.basename(p) for p in glob.glob(os.path.join(src, "*.py")))
+    for name in TOKENIZER_FILES + code_files:
         if os.path.exists(os.path.join(src, name)):
             shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
     jinja = os.path.join(dst, "chat_template.jinja")
@@ -279,10 +285,9 @@ def copy_tokenizer_files(src: str, dst: str) -> None:
         config_path = os.path.join(dst, "tokenizer_config.json")
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
-        with open(jinja, encoding="utf-8") as f:
-            config["chat_template"] = f.read()
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
+        if config.pop("chat_template", None) is not None:
+            with open(config_path, "w", encoding="utf-8") as f:
+                json.dump(config, f, ensure_ascii=False, indent=2)
     logging.info(f"Tokenizer files and chat template copied from {src}")
 
 

@@ -1,9 +1,10 @@
 #!/bin/bash
-#PBS -P gch51701
 #PBS -q rt_HF
 #PBS -N train
 #PBS -l select=8:ncpus=192
-#PBS -l walltime=168:00:00
+#PBS -l walltime=24:00:00
+#PBS -o /dev/null
+#PBS -e /dev/null
 #PBS -m n
 
 # Setup logs
@@ -43,6 +44,7 @@ mpirun \
   -bind-to none \
   -map-by slot \
   -x PATH \
+  -x LD_LIBRARY_PATH \
   python train_sft.py \
     trainer.num_nodes=${NUM_NODES} \
     use_mpi=True \

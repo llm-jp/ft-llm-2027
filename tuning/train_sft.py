@@ -1,5 +1,6 @@
 import glob
 import os
+import re
 import shutil
 from typing import Optional
 
@@ -22,6 +23,7 @@ from nemo_aligner.utils.train_script_utils import (
     retrieve_custom_trainer_state_dict,
 )
 from nemo_aligner.utils.utils import load_from_nemo
+from megatron.core import parallel_state
 from omegaconf.omegaconf import OmegaConf, open_dict
 from pytorch_lightning import Trainer
 
@@ -37,12 +39,16 @@ mp.set_start_method("spawn", force=True)
 def get_latest_checkpoint(checkpoints_dir: str) -> Optional[str]:
     if not os.path.exists(checkpoints_dir):
         return None
+    # NeMo names checkpoints "step=N-consumed_samples=M-epoch=E" plus a "-last" copy, and leaves a
+    # "<name>-unfinished" marker while a save is in progress; only finished checkpoints count.
+    names = os.listdir(checkpoints_dir)
     checkpoint_dirs: list[str] = [
-        d for d in os.listdir(checkpoints_dir) if d.startswith("step=")
+        d for d in names
+        if re.match(r"step=\d+", d) and not d.endswith("-unfinished") and f"{d}-unfinished" not in names
     ]
     if not checkpoint_dirs:
         return None
-    latest_checkpoint = max(checkpoint_dirs, key=lambda d: int(d.split("=")[1]))
+    latest_checkpoint = max(checkpoint_dirs, key=lambda d: int(re.match(r"step=(\d+)", d).group(1)))
     return os.path.join(checkpoints_dir, latest_checkpoint)
 
 
@@ -138,7 +144,7 @@ def main(cfg):
             os.environ["SLURM_NTASKS"] = str(world_size)
             os.environ["SLURM_NTASKS_PER_NODE"] = "8"
             os.environ["SLURM_NNODES"] = f"{cfg.trainer.num_nodes}"
-            os.environ["SLURM_NODEID"] = os.getenv("OMPI_COMM_WORLD_NODE_RANK", "0")
+            os.environ["SLURM_NODEID"] = str(global_rank // int(cfg.trainer.devices))
         logging.info(
             f"global_rank: {global_rank}, local_rank: {local_rank}, world_size: {world_size}"
         )
@@ -209,11 +215,32 @@ def main(cfg):
         collate_fn=train_dataset.collate_fn,
         seed=cfg.seed,
     )
+    # The dev loader drops incomplete batches, so a dev split smaller than the validation batch would yield no
+    # batch at all and crash the first validation. Shrink the validation batch to what the dev split can fill.
+    val_mbs = cfg.data.validation_ds.micro_batch_size
+    val_unit = val_mbs * parallel_state.get_data_parallel_world_size()
+    val_gbs = cfg.data.validation_ds.global_batch_size
+    if len(val_dataset) < val_gbs:
+        val_gbs = len(val_dataset) // val_unit * val_unit
+        if val_gbs == 0:
+            raise ValueError(
+                f"the dev split packs into {len(val_dataset)} windows, fewer than one validation batch "
+                f"(micro batch {val_mbs} x data parallel {val_unit // val_mbs}). Use split_dev: true on more "
+                "datasets, raise max_dev_samples / max_dev_ratio, or lower mbs."
+            )
+        logging.warning(
+            f"dev split has {len(val_dataset)} windows < validation global batch "
+            f"{cfg.data.validation_ds.global_batch_size}; validating with global batch {val_gbs}"
+        )
+        # the model sets its micro-batching from its own config before each validation step
+        for c in (cfg, ptl_model.cfg):
+            with open_dict(c):
+                c.data.validation_ds.global_batch_size = val_gbs
     val_dataloader = create_sft_dataloader(
         dataset=val_dataset,
         consumed_samples=0,
-        micro_batch_size=cfg.data.validation_ds.micro_batch_size,
-        global_batch_size=cfg.data.validation_ds.global_batch_size,
+        micro_batch_size=val_mbs,
+        global_batch_size=val_gbs,
         collate_fn=val_dataset.collate_fn,
     )
 
