@@ -1,6 +1,8 @@
 # SFT（教師ありファインチューニング）
 
 LLM-jp-4.1 8B を NeMo（NeMo-Aligner）で SFT し、Hugging Face 形式で出力するコードです。ABCI 3.0（H200 x 8 の `rt_HF` ノード）で実行します。
+
+ModalでGPUの種類と枚数を指定して学習する場合は、[Modalで LoRA / QLoRA SFT](#modal-sft)を参照してください。
 最短の手順はリポジトリ直下の [README](../README.md#クイックスタート) にあります。ここでは各手順の詳細を説明します。
 
 コマンドはすべて `tuning/` で実行します（インストールだけは `tuning/installers/abci/`）。
@@ -247,3 +249,49 @@ interleaved で学習したいときは、llm-jp-4.1-8b-thinking-interleaved-sft
 | インストールの再実行が `git clone` で失敗する | `rm -rf $ENV_DIR` してから投入し直す |
 | `ModuleNotFoundError: No module named 'transformers_modules.llm-jp-4'`（ローカルのディレクトリを `trust_remote_code=True` で読み込んだとき） | ディレクトリ名に `.` が含まれる（transformers 4.47）。`.` を含まない名前のディレクトリにする（学習と変換は `trust_remote_code` を使わないので影響なし） |
 | `... sequences dropped: raise model.max_seq_length` | 窓より長い会話を捨てている。`model.max_seq_length` を上げる |
+
+## Modal SFT
+
+以下はリポジトリルートから実行します。Modalアカウントと、指定するGPUを利用できるワークスペースが必要です。Modalは公式Dockerイメージ `axolotlai/axolotl:0.12.2` でAxolotlを起動し、ベースモデルをHugging Face形式のまま読み込みます。
+
+```bash
+python -m pip install 'modal>=1.7,<2' 'PyYAML>=6,<7'
+modal setup
+modal volume create ft-llm-2027-sft
+```
+
+既存の [データ変換手順](#3-データ)で作成した OpenAI 形式の `messages` を持つJSONLをVolumeに配置します。以下は既定YAMLに合わせたアップロード例です。
+
+```bash
+modal volume put ft-llm-2027-sft \
+  tuning/datasets/sample/tuning/train/ft_llm_2027_sft_sample.jsonl \
+  /data/ft_llm_2027_sft_sample.jsonl
+```
+
+[tuning/configs/modal_sft.yaml](configs/modal_sft.yaml) をコピーして実験ごとの設定を作れます。`axolotl.adapter` に `qlora`（NF4の4ビット量子化）または `lora` を指定します。学習率、エポック数、バッチサイズ、勾配累積、LoRAのランク、精度、最大系列長も `axolotl` セクションにAxolotlの設定名で記述します。検証を有効にする場合は別のJSONLを同じVolumeに置き、`data.validation_file` にVolumeルートからの相対パスを指定します。Hugging Faceの認証が必要なモデルでは、`HF_TOKEN` を登録したModal Secretを `--hf-secret <名前>` で渡します。
+
+```bash
+# QLoRAを1枚のGPUで実行する例
+modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 1 \
+  --config tuning/configs/modal_sft.yaml
+
+# axolotl.adapter: lora に変更したYAMLで2枚のGPUを使用する例
+modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 2 \
+  --config /path/to/modal-lora.yaml
+```
+
+複数GPUでは、1台のModalコンテナ内でGPUごとにモデルを1つ複製し、DDPで学習します。各GPUにモデル1つと学習時のメモリが必要です。実効学習バッチサイズは `micro_batch_size × gradient_accumulation_steps × GPU枚数` です。既定の精度はBF16です。BF16非対応のGPUでは、YAMLで `bf16: false` と `fp16: true` を指定します。
+
+前処理はベースモデルのチャットテンプレートと既存の `tokenize_example()` を使います。既定の `reasoning_history: toolloop` と、行ごとの `chat_template_kwargs`、`thinking`、`tools`、`tool_calls` をテンプレートに渡します。学習対象のassistantターンにだけ損失を付け、`loss: false` のターンは文脈として扱います。連続するターンはトークン列が完全に一致する接頭辞を共有できる場合にまとめます。事前に整形した `input_ids`、`attention_mask`、`labels` をAxolotlに渡し、再トークン化とサンプルパッキングを無効にします。`axolotl.sequence_len` を超える系列は途中で切らずに除外します。除外理由と件数はジョブログに出ます。
+
+起動ログに表示された `RUN_ID` を使って、学習済みPEFTアダプターとトークナイザーを取得できます。設定のコピーは `/runs/RUN_ID/config.yaml`、Axolotlのチェックポイントは `/runs/RUN_ID/adapter/checkpoint-*` に保存されます。アダプターの利用時には、設定に指定したベースモデルを合わせて読み込みます。
+
+```bash
+modal volume get ft-llm-2027-sft /runs/RUN_ID/adapter ./modal-adapter
+```
+
+前処理の単体テストはGPUやモデルのダウンロードなしで実行できます。
+
+```bash
+PYTHONPATH=tuning python -m unittest discover -s tuning/tests -v
+```

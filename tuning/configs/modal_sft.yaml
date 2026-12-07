@@ -1,0 +1,41 @@
+data:
+  train_file: data/ft_llm_2027_sft_sample.jsonl # Relative to the Modal Volume root.
+  validation_file: null # Optional separate JSONL path on the same Volume.
+  chat_template_kwargs:
+    reasoning_history: toolloop
+
+axolotl:
+  base_model: llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft
+  revision_of_model: main # Use a commit SHA for reproducible training.
+  adapter: qlora # qlora = NF4 base weights, lora = unquantized base weights.
+  sequence_len: 8192 # Drop complete sequences above this limit.
+  lora_r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  lora_target_linear: true
+
+  plugins:
+    - axolotl.integrations.liger.LigerPlugin
+  liger_rope: true
+  liger_rms_norm: true
+  liger_glu_activation: true
+  liger_fused_linear_cross_entropy: true
+
+  seed: 42
+  num_epochs: 2
+  micro_batch_size: 1
+  eval_batch_size: 1
+  gradient_accumulation_steps: 4
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: false
+  ddp_find_unused_parameters: false
+  bf16: true
+  fp16: false
+  optimizer: adamw_torch
+  learning_rate: 0.0001
+  lr_scheduler: linear
+  warmup_ratio: 0.03
+  logging_steps: 10
+  save_strategy: epoch
+  save_total_limit: 2

@@ -4,7 +4,7 @@
 
 | ディレクトリ | 内容 |
 |---|---|
-| [`tuning/`](tuning/README.md) | ベースモデルの教師ありファインチューニング（SFT）。NeMo（NeMo-Aligner）を使い、ABCI 3.0 で実行します |
+| [`tuning/`](tuning/README.md) | ベースモデルの教師ありファインチューニング（SFT）。ABCI上のNeMo SFTと、[Modal上のAxolotl LoRA・QLoRA](tuning/README.md#modal-sft)に対応します |
 | [`eval/`](eval/README.md) | 主催者の評価と同じ構成（Harbor + mini-swe-agent + Terminal-Bench 2.1）でモデルを評価するスクリプト |
 
 推奨ベースモデルは [`llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft`](https://huggingface.co/llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft) です。

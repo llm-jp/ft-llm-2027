@@ -2,15 +2,18 @@
 
 See sft_dataset.py for the data format."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import pickle
 from multiprocessing import Pool
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from transformers import AutoTokenizer, PreTrainedTokenizerBase
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
 
 # Bump when the tokenization logic changes: old caches are then ignored instead of silently reused.
 TOKENIZATION_VERSION = "chat-template-v1"
@@ -72,6 +75,8 @@ _WORKER: dict = {}
 
 
 def _init_worker(tokenizer_path: str, chat_template_kwargs: dict) -> None:
+    from transformers import AutoTokenizer
+
     _WORKER["tokenizer"] = AutoTokenizer.from_pretrained(tokenizer_path)
     _WORKER["kwargs"] = chat_template_kwargs
 
