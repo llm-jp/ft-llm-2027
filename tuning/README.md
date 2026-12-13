@@ -255,12 +255,29 @@ interleaved で学習したいときは、llm-jp-4.1-8b-thinking-interleaved-sft
 以下はリポジトリルートから実行します。Modalアカウントと、指定するGPUを利用できるワークスペースが必要です。Modalは公式Dockerイメージ `axolotlai/axolotl:0.12.2` でAxolotlを起動し、ベースモデルをHugging Face形式のまま読み込みます。
 
 ```bash
-python -m pip install 'modal>=1.7,<2' 'PyYAML>=6,<7'
+uv venv
+source .venv/bin/activate
+uv pip install huggingface-hub
+uv tool install 'modal>=1.7,<2' --with 'PyYAML>=6,<7'
 modal setup
 modal volume create ft-llm-2027-sft
 ```
 
-既存の [データ変換手順](#3-データ)で作成した OpenAI 形式の `messages` を持つJSONLをVolumeに配置します。以下は既定YAMLに合わせたアップロード例です。
+`--with` を指定すると、`modal` が使う環境に PyYAML が入ります。
+
+### 学習データの変換とアップロード
+
+Hugging Face のサンプルデータをダウンロードし、[変換スクリプト](convert_hf_dataset.py) で OpenAI 形式の `messages` を持つ JSONL に変換します。
+
+```bash
+hf download llm-jp/ft-llm-2027-sft-sample data/train.jsonl --repo-type dataset \
+  --local-dir tuning/datasets/hf/ft-llm-2027-sft-sample
+python tuning/convert_hf_dataset.py \
+  --source tuning/datasets/hf/ft-llm-2027-sft-sample/data/train.jsonl \
+  --name ft_llm_2027_sft_sample --out tuning/datasets/sample
+```
+
+変換した JSONL を、既定の設定ファイルの `data.train_file` に合わせて Modal のボリュームにアップロードします。変換済みの JSONL がある場合は、ここから実行できます。
 
 ```bash
 modal volume put ft-llm-2027-sft \
@@ -270,13 +287,15 @@ modal volume put ft-llm-2027-sft \
 
 [tuning/configs/modal_sft.yaml](configs/modal_sft.yaml) をコピーして実験ごとの設定を作れます。`axolotl.adapter` に `qlora`（NF4の4ビット量子化）または `lora` を指定します。学習率、エポック数、バッチサイズ、勾配累積、LoRAのランク、精度、最大系列長も `axolotl` セクションにAxolotlの設定名で記述します。検証を有効にする場合は別のJSONLを同じVolumeに置き、`data.validation_file` にVolumeルートからの相対パスを指定します。Hugging Faceの認証が必要なモデルでは、`HF_TOKEN` を登録したModal Secretを `--hf-secret <名前>` で渡します。
 
+Modal クライアントは旧イメージビルダー `2024.10` に対応していません。各起動コマンドで `MODAL_IMAGE_BUILDER_VERSION=2025.06` を指定すると、その実行に限ってイメージビルダーのバージョンを上書きできます。
+
 ```bash
-# QLoRAを1枚のGPUで実行する例
-modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 1 \
+# リポジトリの設定ファイルでGPUを1枚使う例
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 1 \
   --config tuning/configs/modal_sft.yaml
 
 # axolotl.adapter: lora に変更したYAMLで2枚のGPUを使用する例
-modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 2 \
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 2 \
   --config /path/to/modal-lora.yaml
 ```
 
@@ -284,11 +303,52 @@ modal run tuning/modal_sft.py --gpu-type H100 --gpu-count 2 \
 
 前処理はベースモデルのチャットテンプレートと既存の `tokenize_example()` を使います。既定の `reasoning_history: toolloop` と、行ごとの `chat_template_kwargs`、`thinking`、`tools`、`tool_calls` をテンプレートに渡します。学習対象のassistantターンにだけ損失を付け、`loss: false` のターンは文脈として扱います。連続するターンはトークン列が完全に一致する接頭辞を共有できる場合にまとめます。事前に整形した `input_ids`、`attention_mask`、`labels` をAxolotlに渡し、再トークン化とサンプルパッキングを無効にします。`axolotl.sequence_len` を超える系列は途中で切らずに除外します。除外理由と件数はジョブログに出ます。
 
-起動ログに表示された `RUN_ID` を使って、学習済みPEFTアダプターとトークナイザーを取得できます。設定のコピーは `/runs/RUN_ID/config.yaml`、Axolotlのチェックポイントは `/runs/RUN_ID/adapter/checkpoint-*` に保存されます。アダプターの利用時には、設定に指定したベースモデルを合わせて読み込みます。
+### Modal で LoRA をマージする
+
+以下はリポジトリのルートで実行します。マージは Modal の CPU コンテナで実行します。LoRA と QLoRA のどちらも、ベースモデルを量子化せずに読み込み、アダプターを反映した BF16 の重みを `safetensors` 形式で保存します。トークナイザー、チャットテンプレート、生成設定はベースモデルから引き継ぎます。8B のマージ済み重みは約 17 GB です。
+
+訓練の完了ログ `Saved adapter to /runs/…/adapter` に表示された実行 ID を入力します。マージ処理は同じボリューム上の学習設定とアダプターを読み込み、`/runs/$RUN_ID/merged` に保存します。
 
 ```bash
-modal volume get ft-llm-2027-sft /runs/RUN_ID/adapter ./modal-adapter
+printf 'Modal の実行 ID: '
+read -r RUN_ID
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run tuning/modal_merge_lora.py \
+  --run-id "$RUN_ID"
+modal volume ls ft-llm-2027-sft "/runs/$RUN_ID/merged"
 ```
+
+保存された `config.yaml` の `revision_of_model` が `main` の場合、マージ時点の `main` を取得します。訓練時のコミットが分かっている場合は `--base-revision` を渡してください。認証が必要なベースモデルの取得には、訓練時と同様に `HF_TOKEN` を登録した Modal シークレットを `--hf-secret` で渡します。
+
+### Modal から Hugging Face の組織に直接アップロードする
+
+アップロードはマージ完了後に別のコマンドで実行します。Modal がボリュームの `/runs/$RUN_ID/merged` を読み込み、重みとトークナイザーを Hugging Face に直接転送します。
+
+#### 1. アップロード用の Modal シークレットを登録する
+
+1. Hugging Face の [アクセストークン設定](https://huggingface.co/settings/tokens) で、対象組織のモデルリポジトリに書き込めるトークンを用意します。新規リポジトリへ送る場合は、組織内でリポジトリを作成できるアカウントを使います。
+2. Modal のダッシュボードで、訓練に使った環境の **Secrets** を開き、`hf-model-upload` という名前のシークレットを作成します。キーを `HF_TOKEN` にして、値に用意したトークンを登録します。条件を満たすシークレットを登録済みなら、その名前を使えます。
+
+#### 2. アップロードする
+
+リポジトリのルートから実行します。マージに使った実行 ID、Hugging Face の組織名、その組織内のモデルリポジトリ名を入力します。既定では非公開リポジトリを作成します。公開する場合は `--public` を追加してください。作成済みのリポジトリを使う場合は、その公開設定とコマンドの指定を一致させます。
+
+```bash
+printf 'Modal の実行 ID: '
+read -r RUN_ID
+printf 'Hugging Face の組織名: '
+read -r HF_ORG
+printf 'モデルリポジトリ名: '
+read -r HF_REPO
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run tuning/modal_upload_lora.py \
+  --run-id "$RUN_ID" \
+  --organization "$HF_ORG" \
+  --repo-name "$HF_REPO" \
+  --hf-secret hf-model-upload
+```
+
+完了時に表示されるモデルページの **Files and versions** で、重み、`config.json`、トークナイザーを確認します。アップロードを再試行するときは、同じアップロードコマンドを実行します。
+
+### 前処理の単体テスト
 
 前処理の単体テストはGPUやモデルのダウンロードなしで実行できます。
 

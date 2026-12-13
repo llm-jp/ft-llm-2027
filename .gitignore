@@ -1,1 +1,18 @@
 _test/
+
+# Python の仮想環境とキャッシュ
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+
+# ローカルの環境変数と macOS の生成ファイル
+.env
+.env.local
+.env.*.local
+.DS_Store
+
+# 評価スクリプトのログ
+/eval/*.log

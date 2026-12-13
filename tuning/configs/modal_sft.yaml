@@ -7,8 +7,8 @@ data:
 axolotl:
   base_model: llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft
   revision_of_model: main # Use a commit SHA for reproducible training.
-  adapter: qlora # qlora = NF4 base weights, lora = unquantized base weights.
-  sequence_len: 8192 # Drop complete sequences above this limit.
+  adapter: lora # qlora = NF4 base weights, lora = unquantized base weights.
+  sequence_len: 32768 # Drop complete sequences above this limit.
   lora_r: 16
   lora_alpha: 32
   lora_dropout: 0.05
@@ -36,6 +36,6 @@ axolotl:
   learning_rate: 0.0001
   lr_scheduler: linear
   warmup_ratio: 0.03
-  logging_steps: 10
+  logging_steps: 1
   save_strategy: epoch
   save_total_limit: 2

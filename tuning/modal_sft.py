@@ -25,8 +25,10 @@ for filename in ("modal_sft_data.py", "sft_tokenization.py"):
 
 
 def volume_file(relative_path):
-    path = (VOLUME_DIR / relative_path).resolve()
-    if Path(relative_path).is_absolute() or not path.is_relative_to(VOLUME_DIR):
+    relative_path = Path(relative_path)
+    volume_root = VOLUME_DIR.resolve()
+    path = (volume_root / relative_path).resolve()
+    if relative_path.is_absolute() or not path.is_relative_to(volume_root):
         raise ValueError(f"Data path must be relative to the Modal Volume: {relative_path}")
     if not path.is_file():
         raise FileNotFoundError(f"Upload {relative_path} to the ft-llm-2027-sft Volume")
